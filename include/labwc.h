@@ -441,6 +441,7 @@ void seat_reconfigure(void);
 void seat_force_focus_surface(struct seat *seat, struct wlr_surface *surface);
 void seat_focus_surface(struct seat *seat, struct wlr_surface *surface);
 void seat_update_capabilities(struct seat *seat);
+void seat_add_input_device(struct seat *seat, struct wlr_input_device *device);
 
 void seat_pointer_end_grab(struct seat *seat, struct wlr_surface *surface);
 

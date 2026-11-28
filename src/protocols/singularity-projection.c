@@ -4,7 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wayland-server-core.h>
+#include <time.h>
 #include <wlr/backend/headless.h>
+#include <wlr/interfaces/wlr_keyboard.h>
+#include <wlr/interfaces/wlr_touch.h>
+#include <wlr/types/wlr_keyboard.h>
+#include <wlr/types/wlr_touch.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/util/log.h>
 #include "common/mem.h"
@@ -27,7 +32,26 @@ struct projection {
 	int refresh;
 	char *touch[PROJECTION_MAX_TOUCH];
 	int touch_count;
+	struct wlr_touch remote_touch;
+	struct wlr_keyboard remote_keys;
+	bool remote;
 };
+
+static const struct wlr_touch_impl remote_touch_impl = {
+	.name = "sinty-projection-touch",
+};
+
+static const struct wlr_keyboard_impl remote_keys_impl = {
+	.name = "sinty-projection-keys",
+};
+
+static uint32_t
+now_msec(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 static struct {
 	struct wl_global *global;
@@ -135,8 +159,34 @@ handle_output_destroy(struct wl_listener *listener, void *data)
 }
 
 static void
+remote_input_add(struct projection *projection)
+{
+	char name[96];
+	snprintf(name, sizeof(name), "sinty-projection-touch-%s", projection->name);
+	projection->touch[projection->touch_count++] = xstrdup(name);
+	wlr_touch_init(&projection->remote_touch, &remote_touch_impl, name);
+	snprintf(name, sizeof(name), "sinty-projection-keys-%s", projection->name);
+	wlr_keyboard_init(&projection->remote_keys, &remote_keys_impl, name);
+	projection->remote = true;
+	seat_add_input_device(&server.seat, &projection->remote_touch.base);
+	seat_add_input_device(&server.seat, &projection->remote_keys.base);
+}
+
+static void
+remote_input_remove(struct projection *projection)
+{
+	if (!projection->remote) {
+		return;
+	}
+	projection->remote = false;
+	wlr_touch_finish(&projection->remote_touch);
+	wlr_keyboard_finish(&projection->remote_keys);
+}
+
+static void
 projection_free(struct projection *projection)
 {
+	remote_input_remove(projection);
 	release_output(projection);
 	wl_list_remove(&projection->link);
 	for (int i = 0; i < projection->touch_count; i++) {
@@ -200,6 +250,83 @@ handle_set_mode(struct wl_client *client, struct wl_resource *resource,
 }
 
 static void
+handle_touch(struct wl_client *client, struct wl_resource *resource,
+		uint32_t action, int32_t id, int32_t x, int32_t y)
+{
+	struct projection *projection = projection_from_resource(resource);
+	if (!projection || !projection->remote || !projection->wlr_output) {
+		return;
+	}
+	struct wlr_touch *touch = &projection->remote_touch;
+	int width = projection->wlr_output->width;
+	int height = projection->wlr_output->height;
+	double nx = width > 0 ? (double)x / width : 0;
+	double ny = height > 0 ? (double)y / height : 0;
+	nx = nx < 0 ? 0 : nx > 1 ? 1 : nx;
+	ny = ny < 0 ? 0 : ny > 1 ? 1 : ny;
+	uint32_t time = now_msec();
+	switch (action) {
+	case ZSINGULARITY_PROJECTION_OUTPUT_V1_TOUCH_ACTION_DOWN: {
+		struct wlr_touch_down_event event = {
+			.touch = touch, .time_msec = time, .touch_id = id, .x = nx, .y = ny,
+		};
+		wl_signal_emit_mutable(&touch->events.down, &event);
+		break;
+	}
+	case ZSINGULARITY_PROJECTION_OUTPUT_V1_TOUCH_ACTION_MOTION: {
+		struct wlr_touch_motion_event event = {
+			.touch = touch, .time_msec = time, .touch_id = id, .x = nx, .y = ny,
+		};
+		wl_signal_emit_mutable(&touch->events.motion, &event);
+		break;
+	}
+	case ZSINGULARITY_PROJECTION_OUTPUT_V1_TOUCH_ACTION_UP: {
+		struct wlr_touch_up_event event = {
+			.touch = touch, .time_msec = time, .touch_id = id,
+		};
+		wl_signal_emit_mutable(&touch->events.up, &event);
+		break;
+	}
+	case ZSINGULARITY_PROJECTION_OUTPUT_V1_TOUCH_ACTION_CANCEL: {
+		struct wlr_touch_cancel_event event = {
+			.touch = touch, .time_msec = time, .touch_id = id,
+		};
+		wl_signal_emit_mutable(&touch->events.cancel, &event);
+		break;
+	}
+	default:
+		wl_resource_post_error(resource, WL_DISPLAY_ERROR_INVALID_METHOD,
+			"unknown touch action %u", action);
+	}
+}
+
+static void
+handle_touch_frame(struct wl_client *client, struct wl_resource *resource)
+{
+	struct projection *projection = projection_from_resource(resource);
+	if (projection && projection->remote) {
+		wl_signal_emit_mutable(&projection->remote_touch.events.frame, NULL);
+	}
+}
+
+static void
+handle_key(struct wl_client *client, struct wl_resource *resource,
+		uint32_t key, uint32_t pressed)
+{
+	struct projection *projection = projection_from_resource(resource);
+	if (!projection || !projection->remote) {
+		return;
+	}
+	struct wlr_keyboard_key_event event = {
+		.time_msec = now_msec(),
+		.keycode = key,
+		.update_state = true,
+		.state = pressed ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED,
+	};
+	wlr_keyboard_notify_key(&projection->remote_keys, &event);
+}
+
+static void
 handle_output_destroy_request(struct wl_client *client, struct wl_resource *resource)
 {
 	wl_resource_destroy(resource);
@@ -208,6 +335,9 @@ handle_output_destroy_request(struct wl_client *client, struct wl_resource *reso
 static const struct zsingularity_projection_output_v1_interface output_impl = {
 	.map_touch = handle_map_touch,
 	.set_mode = handle_set_mode,
+	.touch = handle_touch,
+	.touch_frame = handle_touch_frame,
+	.key = handle_key,
 	.destroy = handle_output_destroy_request,
 };
 
@@ -286,6 +416,7 @@ handle_create_output(struct wl_client *client, struct wl_resource *manager,
 	if (projection->wlr_output->width != width || projection->wlr_output->height != height) {
 		apply_mode(projection);
 	}
+	remote_input_add(projection);
 	wlr_log(WLR_INFO, "projection output %s %dx%d", name,
 		projection->wlr_output->width, projection->wlr_output->height);
 	zsingularity_projection_output_v1_send_ready(resource, projection->wlr_output->name,

@@ -762,7 +762,12 @@ static void
 handle_new_input(struct wl_listener *listener, void *data)
 {
 	struct seat *seat = wl_container_of(listener, seat, new_input);
-	struct wlr_input_device *device = data;
+	seat_add_input_device(seat, data);
+}
+
+void
+seat_add_input_device(struct seat *seat, struct wlr_input_device *device)
+{
 	struct input *input = NULL;
 
 	switch (device->type) {
