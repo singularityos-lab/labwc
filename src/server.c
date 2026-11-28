@@ -86,6 +86,7 @@
 #include "protocols/singularity-tiling.h"
 #include "protocols/singularity-gesture.h"
 #include "protocols/singularity-pip.h"
+#include "protocols/singularity-projection.h"
 #include "protocols/singularity-motion.h"
 #include "protocols/singularity-stage.h"
 #include "protocols/singularity-process.h"
@@ -571,7 +572,8 @@ server_global_filter(const struct wl_client *client, const struct wl_global *glo
 	const struct wlr_security_context_v1_state *security_context =
 		wlr_security_context_manager_v1_lookup_client(
 			server.security_context_manager_v1, (struct wl_client *)client);
-	if (!strcmp(iface->name, "zsingularity_pip_manager_v1")) {
+	if (!strcmp(iface->name, "zsingularity_pip_manager_v1")
+			|| !strcmp(iface->name, "zsingularity_projection_manager_v1")) {
 		return !security_context && client_is_primary_shell(client);
 	}
 	if (security_context && global == server.security_context_manager_v1->global) {
@@ -1079,6 +1081,7 @@ server_init(void)
 
 	singularity_preview_init();
 	singularity_pip_init();
+	singularity_projection_init();
 	singularity_tiling_init();
 	singularity_snap_init();
 	singularity_gesture_init();
@@ -1205,6 +1208,7 @@ server_finish(void)
 
 	wl_display_destroy_clients(server.wl_display);
 	singularity_pip_finish();
+	singularity_projection_finish();
 
 	nag_finish();
 	seat_finish();

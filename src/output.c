@@ -26,6 +26,7 @@
 #include "protocols/singularity-brightness.h"
 #include "protocols/singularity-pacing.h"
 #include "protocols/singularity-pip.h"
+#include "protocols/singularity-projection.h"
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_management_v1.h>
 #include <wlr/types/wlr_output_power_management_v1.h>
@@ -610,6 +611,14 @@ configure_new_output(struct output *output)
 			wlr_output_state_set_mode(&output->pending, best);
 			saved_mode = wlr_output_test_state(wlr_output, &output->pending);
 		}
+	}
+
+	int projected_width, projected_height, projected_refresh;
+	if (!saved_mode && singularity_projection_mode(wlr_output, &projected_width,
+			&projected_height, &projected_refresh)) {
+		wlr_output_state_set_custom_mode(&output->pending, projected_width,
+			projected_height, projected_refresh);
+		saved_mode = wlr_output_test_state(wlr_output, &output->pending);
 	}
 
 	int nested_width = 0, nested_height = 0;

@@ -34,6 +34,7 @@
 #include "input/key-state.h"
 #include "labwc.h"
 #include "protocols/singularity-input-share.h"
+#include "protocols/singularity-projection.h"
 #include "output.h"
 #include "session-lock.h"
 #include "view.h"
@@ -672,6 +673,10 @@ map_touch_to_output(struct seat *seat, struct wlr_input_device *dev)
 	}
 
 	char *output_name = touch->output_name ? touch->output_name : touch_config_output_name;
+	const char *projected = singularity_projection_touch_output(touch->base.name);
+	if (projected) {
+		output_name = (char *)projected;
+	}
 	if (!output_name) {
 		output_name = auto_touch_output_name(dev);
 	}

@@ -4,6 +4,7 @@ labwc_sources += files(
   'singularity-tiling.c',
   'singularity-gesture.c',
   'singularity-pip.c',
+  'singularity-projection.c',
   'singularity-key-hold.c',
   'singularity-input-share.c',
   'singularity-motion.c',

@@ -21,6 +21,7 @@ server_protocols = [
 	'singularity-tiling-unstable-v1.xml',
 	'singularity-gesture-unstable-v1.xml',
 	'singularity-pip-unstable-v1.xml',
+	'singularity-projection-unstable-v1.xml',
 	'singularity-blur-unstable-v1.xml',
 	'singularity-key-hold-unstable-v1.xml',
 	'singularity-input-share-unstable-v1.xml',
