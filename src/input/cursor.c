@@ -1226,6 +1226,7 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
 	struct view *active_before = server.active_view;
 
 	singularity_key_hold_pointer_button();
+	keyboard_reset_current_keybind();
 	if (ctx.type == LAB_NODE_BUTTON_MAXIMIZE) {
 		singularity_snap_button_pressed();
 	}
