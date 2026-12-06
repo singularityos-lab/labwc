@@ -22,6 +22,8 @@ bool singularity_input_share_key(struct keyboard *keyboard,
 void singularity_input_share_cancel(void);
 bool singularity_input_share_drop(struct view *view);
 void singularity_input_share_drag_cancel(struct view *view);
+bool singularity_input_share_window_request(struct view *view, bool resize,
+	uint32_t edges);
 uint32_t singularity_input_share_capabilities(void);
 
 #endif /* LABWC_SINGULARITY_INPUT_SHARE_H */

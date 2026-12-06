@@ -201,6 +201,45 @@
         Requests made after this event are ignored.
       </description>
     </event>
+
+    <event name="decorated" since="5">
+      <description summary="who draws the frame of the window">
+        Sent after the first geometry and whenever it changes. Server_side
+        is 1 when the compositor draws the title bar and border, which the
+        captured image then lacks, and 0 when the window draws its own.
+      </description>
+      <arg name="server_side" type="uint"/>
+    </event>
+
+    <event name="move_requested" since="5">
+      <description summary="the window asked to be moved">
+        The window asked for an interactive move while a button pressed
+        through this object was held, for example on its own title bar.
+        The compositor does not move it; the client should move the place
+        that shows it.
+      </description>
+    </event>
+
+    <event name="resize_requested" since="5">
+      <description summary="the window asked to be resized">
+        Like move_requested, for an interactive resize from these edges, as
+        in xdg_toplevel.resize_edge.
+      </description>
+      <arg name="edges" type="uint"/>
+    </event>
+
+
+    <request name="set_size" since="5">
+      <description summary="give the window the size of the screen showing it">
+        Asks the compositor to configure the window to this size, in the
+        logical pixels of its geometry, as when it moves to another output.
+        It leaves maximized, fullscreen and tiled states first. A width or
+        height of zero gives the window back the size it had before the
+        first set_size.
+      </description>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
   </interface>
 
   <interface name="zsingularity_input_share_probe_v1" version="5">

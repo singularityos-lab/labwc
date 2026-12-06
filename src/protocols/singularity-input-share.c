@@ -54,8 +54,12 @@ struct share_window {
 	uint32_t keys[32];
 	int nkeys;
 	struct wlr_box geometry;
+	int decorated;
+	bool sized;
+	struct wlr_box natural;
 	struct wl_listener view_destroy;
 	struct wl_listener commit;
+	struct wl_list link;
 };
 
 #define PUSH_DISTANCE 120.0
@@ -66,6 +70,7 @@ static struct {
 	struct wl_global *global;
 	struct wl_list edges;
 	struct wl_list probes;
+	struct wl_list window_list;
 	struct {
 		struct wlr_output *output;
 		uint32_t side;
@@ -260,11 +265,12 @@ report_nearing(struct share_edge *edge, double position, double closeness)
 }
 
 static double
-closeness_to(struct share_edge *edge, double cx, double cy, double *position)
+closeness_to(struct share_edge *edge, double cx, double cy, bool carrying,
+		double *position)
 {
 	struct wlr_box box;
 	*position = 0;
-	if (!edge->resistance || !edge_box(edge, &box)
+	if ((!edge->resistance && !carrying) || !edge_box(edge, &box)
 			|| !wlr_box_contains_point(&box, cx, cy)) {
 		return 0;
 	}
@@ -295,12 +301,12 @@ closeness_to(struct share_edge *edge, double cx, double cy, double *position)
 }
 
 static void
-watch_nearing(double cx, double cy)
+watch_nearing(double cx, double cy, bool carrying)
 {
 	struct share_edge *edge;
 	wl_list_for_each(edge, &share.edges, link) {
 		double position;
-		double closeness = closeness_to(edge, cx, cy, &position);
+		double closeness = closeness_to(edge, cx, cy, carrying, &position);
 		report_nearing(edge, position, closeness);
 	}
 }
@@ -405,7 +411,7 @@ cross_edge(struct seat *seat, double dx, double dy, uint32_t msec)
 	if (dx != 0 || dy != 0) {
 		ease_off(NULL);
 	}
-	watch_nearing(cx, cy);
+	watch_nearing(cx, cy, false);
 	return false;
 }
 
@@ -539,6 +545,9 @@ drag(struct seat *seat, struct view *view, double dx, double dy, uint32_t msec)
 	double cx = seat->cursor->x, cy = seat->cursor->y, position;
 	if (share.drag.edge && (share.drag.view != view
 			|| !on_edge(share.drag.edge, cx, cy, dx, dy, false, &position))) {
+		if (!share.drag.through) {
+			report_pressing(share.drag.edge, 0, 0);
+		}
 		drag_reset();
 	}
 	struct share_edge *edge;
@@ -561,17 +570,28 @@ drag(struct seat *seat, struct view *view, double dx, double dy, uint32_t msec)
 		}
 		share.drag.msec = msec;
 		share.drag.pushed += vertical(edge->side) ? fabs(dx) : fabs(dy);
+		report_nearing(edge, position - edge->start, 1.0);
 		if (share.drag.pushed >= PUSH_DISTANCE) {
+			report_nearing(edge, position - edge->start, 0);
+			report_pressing(edge, position - edge->start, 1.0);
+			edge->reported = 0;
 			drag_through(edge, view, position - edge->start);
+			return;
 		}
+		report_pressing(edge, position - edge->start,
+			share.drag.pushed / PUSH_DISTANCE);
 		return;
 	}
+	watch_nearing(cx, cy, true);
 }
 
 bool
 singularity_input_share_drop(struct view *view)
 {
 	if (!share.drag.edge || share.drag.view != view || !share.drag.through) {
+		if (share.drag.edge && share.drag.view == view) {
+			report_pressing(share.drag.edge, 0, 0);
+		}
 		drag_reset();
 		return false;
 	}
@@ -921,10 +941,82 @@ window_geometry(struct share_window *window)
 }
 
 static void
+window_decorated(struct share_window *window)
+{
+	if (!window->view
+			|| wl_resource_get_version(window->resource) < 5) {
+		return;
+	}
+	int decorated = window->view->ssd_mode != LAB_SSD_MODE_NONE;
+	if (decorated == window->decorated) {
+		return;
+	}
+	window->decorated = decorated;
+	zsingularity_input_share_window_v1_send_decorated(window->resource,
+		decorated);
+}
+
+static void
 handle_window_commit(struct wl_listener *listener, void *data)
 {
 	struct share_window *window = wl_container_of(listener, window, commit);
 	window_geometry(window);
+	window_decorated(window);
+}
+
+static void
+handle_window_set_size(struct wl_client *client, struct wl_resource *resource,
+		int32_t width, int32_t height)
+{
+	struct share_window *window = wl_resource_get_user_data(resource);
+	struct view *view = window->view;
+	if (!view || width < 0 || height < 0) {
+		return;
+	}
+	if (width == 0 || height == 0) {
+		if (window->sized) {
+			window->sized = false;
+			view_move_resize(view, window->natural);
+		}
+		return;
+	}
+	if (view->fullscreen) {
+		view_set_fullscreen(view, false);
+	}
+	if (view->maximized != VIEW_AXIS_NONE) {
+		view_maximize(view, VIEW_AXIS_NONE);
+	}
+	view_set_untiled(view);
+	if (!window->sized) {
+		window->sized = true;
+		window->natural = view->pending;
+	}
+	struct wlr_box geo = view->pending;
+	geo.width = width;
+	geo.height = height;
+	view_move_resize(view, geo);
+}
+
+bool
+singularity_input_share_window_request(struct view *view, bool resize,
+		uint32_t edges)
+{
+	struct share_window *window;
+	wl_list_for_each(window, &share.window_list, link) {
+		if (window->view != view || window->nbuttons == 0
+				|| wl_resource_get_version(window->resource) < 5) {
+			continue;
+		}
+		if (resize) {
+			zsingularity_input_share_window_v1_send_resize_requested(
+				window->resource, edges);
+		} else {
+			zsingularity_input_share_window_v1_send_move_requested(
+				window->resource);
+		}
+		return true;
+	}
+	return false;
 }
 
 static struct wlr_surface *
@@ -1160,6 +1252,7 @@ static const struct zsingularity_input_share_window_v1_interface window_impl = {
 	.button = handle_window_button,
 	.axis = handle_window_axis,
 	.key = handle_window_key,
+	.set_size = handle_window_set_size,
 };
 
 static void
@@ -1187,6 +1280,10 @@ window_resource_destroy(struct wl_resource *resource)
 		}
 	}
 	window_hold(window, false);
+	if (window->view && window->sized) {
+		view_move_resize(window->view, window->natural);
+	}
+	wl_list_remove(&window->link);
 	wl_list_remove(&window->view_destroy.link);
 	wl_list_remove(&window->commit.link);
 	if (window->xkb) {
@@ -1235,6 +1332,8 @@ handle_get_window(struct wl_client *wl_client, struct wl_resource *resource,
 	}
 	struct share_window *window = znew(*window);
 	window->resource = window_resource;
+	window->decorated = -1;
+	wl_list_insert(&share.window_list, &window->link);
 	wl_list_init(&window->view_destroy.link);
 	wl_list_init(&window->commit.link);
 	wl_resource_set_implementation(window_resource, &window_impl, window,
@@ -1257,6 +1356,7 @@ handle_get_window(struct wl_client *wl_client, struct wl_resource *resource,
 	zsingularity_input_share_window_v1_send_identifier(window_resource,
 		handle->identifier);
 	window_geometry(window);
+	window_decorated(window);
 }
 
 struct share_drag {
@@ -1604,6 +1704,7 @@ singularity_input_share_init(void)
 {
 	wl_list_init(&share.edges);
 	wl_list_init(&share.probes);
+	wl_list_init(&share.window_list);
 	share.global = wl_global_create(server.wl_display,
 		&zsingularity_input_share_manager_v1_interface, 5, NULL,
 		bind_manager);

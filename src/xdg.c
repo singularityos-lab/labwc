@@ -24,6 +24,7 @@
 #include "snap-constraints.h"
 #include "theme.h"
 #include "view.h"
+#include "protocols/singularity-input-share.h"
 #include "view-animation.h"
 #include "view-impl-common.h"
 #include "window-rules.h"
@@ -514,6 +515,9 @@ handle_request_move(struct wl_listener *listener, void *data)
 	 * Note: interactive_begin() checks that view == server.grabbed_view.
 	 */
 	struct view *view = wl_container_of(listener, view, request_move);
+	if (singularity_input_share_window_request(view, false, 0)) {
+		return;
+	}
 	interactive_begin(view, LAB_INPUT_STATE_MOVE, LAB_EDGE_NONE);
 }
 
@@ -532,6 +536,9 @@ handle_request_resize(struct wl_listener *listener, void *data)
 	 */
 	struct wlr_xdg_toplevel_resize_event *event = data;
 	struct view *view = wl_container_of(listener, view, request_resize);
+	if (singularity_input_share_window_request(view, true, event->edges)) {
+		return;
+	}
 	interactive_begin(view, LAB_INPUT_STATE_RESIZE, event->edges);
 }
 
