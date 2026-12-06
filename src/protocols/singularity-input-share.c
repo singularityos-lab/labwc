@@ -40,6 +40,7 @@ struct share_edge {
 	double pressed;
 	uint32_t pressed_msec;
 	double reported;
+	double near_reported;
 	struct wl_list link;
 };
 
@@ -58,6 +59,7 @@ struct share_window {
 };
 
 #define PUSH_DISTANCE 120.0
+#define NEAR_REACH 160.0
 #define PUSH_PAUSE_MSEC 400
 
 static struct {
@@ -239,6 +241,70 @@ ease_off(struct share_edge *except)
 	}
 }
 
+static void
+report_nearing(struct share_edge *edge, double position, double closeness)
+{
+	if (wl_resource_get_version(edge->resource) < 5) {
+		return;
+	}
+	if (fabs(closeness - edge->near_reported) < 0.01
+			&& (closeness > 0 || edge->near_reported == 0)) {
+		return;
+	}
+	edge->near_reported = closeness;
+	double length = edge->end - edge->start;
+	zsingularity_input_share_edge_v1_send_nearing(edge->resource,
+		wl_fixed_from_double(position),
+		wl_fixed_from_double(length > 0 ? position / length : 0),
+		wl_fixed_from_double(closeness));
+}
+
+static double
+closeness_to(struct share_edge *edge, double cx, double cy, double *position)
+{
+	struct wlr_box box;
+	*position = 0;
+	if (!edge->resistance || !edge_box(edge, &box)
+			|| !wlr_box_contains_point(&box, cx, cy)) {
+		return 0;
+	}
+	double distance = 0, along = 0;
+	switch (edge->side) {
+	case ZSINGULARITY_INPUT_SHARE_MANAGER_V1_SIDE_LEFT:
+		distance = cx - box.x;
+		along = cy - box.y;
+		break;
+	case ZSINGULARITY_INPUT_SHARE_MANAGER_V1_SIDE_RIGHT:
+		distance = box.x + box.width - 1 - cx;
+		along = cy - box.y;
+		break;
+	case ZSINGULARITY_INPUT_SHARE_MANAGER_V1_SIDE_TOP:
+		distance = cy - box.y;
+		along = cx - box.x;
+		break;
+	case ZSINGULARITY_INPUT_SHARE_MANAGER_V1_SIDE_BOTTOM:
+		distance = box.y + box.height - 1 - cy;
+		along = cx - box.x;
+		break;
+	}
+	if (along < edge->start || along >= edge->end || distance >= NEAR_REACH) {
+		return 0;
+	}
+	*position = along - edge->start;
+	return 1.0 - fmax(distance, 0) / NEAR_REACH;
+}
+
+static void
+watch_nearing(double cx, double cy)
+{
+	struct share_edge *edge;
+	wl_list_for_each(edge, &share.edges, link) {
+		double position;
+		double closeness = closeness_to(edge, cx, cy, &position);
+		report_nearing(edge, position, closeness);
+	}
+}
+
 static bool
 resist(struct share_edge *edge, double push, double position, uint32_t msec)
 {
@@ -327,8 +393,10 @@ cross_edge(struct seat *seat, double dx, double dy, uint32_t msec)
 		ease_off(edge);
 		if (resist(edge, vertical(edge->side) ? fabs(dx) : fabs(dy),
 				position - edge->start, msec)) {
+			report_nearing(edge, position - edge->start, 1.0);
 			return true;
 		}
+		report_nearing(edge, position - edge->start, 0);
 		struct output *output = output_from_name(edge->output);
 		start(seat, edge, output ? output->wlr_output : NULL,
 			position - edge->start, edge->end - edge->start);
@@ -337,6 +405,7 @@ cross_edge(struct seat *seat, double dx, double dy, uint32_t msec)
 	if (dx != 0 || dy != 0) {
 		ease_off(NULL);
 	}
+	watch_nearing(cx, cy);
 	return false;
 }
 
@@ -1536,6 +1605,6 @@ singularity_input_share_init(void)
 	wl_list_init(&share.edges);
 	wl_list_init(&share.probes);
 	share.global = wl_global_create(server.wl_display,
-		&zsingularity_input_share_manager_v1_interface, 4, NULL,
+		&zsingularity_input_share_manager_v1_interface, 5, NULL,
 		bind_manager);
 }
