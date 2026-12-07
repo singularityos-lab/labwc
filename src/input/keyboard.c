@@ -607,7 +607,10 @@ handle_compositor_keybindings(struct keyboard *keyboard,
 	 * Handle compositor keybinds
 	 */
 	cur_keybind = match_keybinding(&keyinfo, keyboard->is_virtual);
-	if (cur_keybind && (!locked || cur_keybind->allow_when_locked)) {
+	if (cur_keybind && locked && !cur_keybind->allow_when_locked) {
+		cur_keybind = NULL;
+	}
+	if (cur_keybind) {
 		/*
 		 * Update key-state before action_run() because the action
 		 * might lead to seat_focus() in which case we pass the
