@@ -127,6 +127,8 @@ struct rcxml {
 		float contrast;
 		float saturation;
 		float strength;
+		bool translucent_windows;
+		int window_radius;
 	} blur;
 
 	struct shader_config {

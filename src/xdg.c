@@ -8,6 +8,7 @@
 #include <wlr/types/wlr_xdg_dialog_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/types/wlr_xdg_toplevel_icon_v1.h>
+#include "background-effect.h"
 #include "buffer.h"
 #include "common/array.h"
 #include "common/box.h"
@@ -229,6 +230,48 @@ start_open_animation(struct view *view)
 	view_animation_start_open(view_animation_create(view));
 }
 
+void
+xdg_view_update_translucent_blur(struct view *view)
+{
+	if (view->type != LAB_XDG_SHELL_VIEW || !view->surface) {
+		return;
+	}
+	struct wlr_surface *surface = view->surface;
+	if (!rc.blur.translucent_windows) {
+		background_effect_set_automatic(surface, NULL, 0);
+		return;
+	}
+	struct wlr_box geometry = xdg_surface_from_view(view)->geometry;
+	if (wlr_box_empty(&geometry)) {
+		background_effect_set_automatic(surface, NULL, 0);
+		return;
+	}
+	bool square = view->fullscreen || view->maximized == VIEW_AXIS_BOTH
+		|| view->tiled;
+	int radius = square ? 0 : rc.blur.window_radius;
+
+	pixman_region32_t region;
+	pixman_region32_init_rect(&region, geometry.x, geometry.y,
+		geometry.width, geometry.height);
+	pixman_region32_subtract(&region, &region, &surface->current.opaque);
+
+	int band = 2 * rc.blur.window_radius;
+	bool translucent = false;
+	if (geometry.width > 2 * band && geometry.height > 2 * band) {
+		pixman_region32_t inner;
+		pixman_region32_init_rect(&inner, geometry.x + band, geometry.y + band,
+			geometry.width - 2 * band, geometry.height - 2 * band);
+		pixman_region32_intersect(&inner, &inner, &region);
+		translucent = pixman_region32_not_empty(&inner);
+		pixman_region32_fini(&inner);
+	} else {
+		translucent = pixman_region32_not_empty(&region);
+	}
+
+	background_effect_set_automatic(surface, translucent ? &region : NULL, radius);
+	pixman_region32_fini(&region);
+}
+
 static void
 handle_commit(struct wl_listener *listener, void *data)
 {
@@ -385,6 +428,7 @@ handle_commit(struct wl_listener *listener, void *data)
 		}
 	}
 	start_open_animation(view);
+	xdg_view_update_translucent_blur(view);
 }
 
 static int

@@ -142,6 +142,7 @@ reload_config_and_theme(void)
 	struct view *view;
 	wl_list_for_each(view, &server.views, link) {
 		view_reload_ssd(view);
+		xdg_view_update_translucent_blur(view);
 		if (view->singularity_scrolling_tiled) {
 			view_notify_tiled(view);
 		}

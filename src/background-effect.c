@@ -80,6 +80,7 @@ struct background_effect_surface {
 	struct wlr_scene_node *surface_node;
 	struct wl_listener surface_node_destroy;
 
+	bool automatic;
 };
 
 struct background_effect {
@@ -787,7 +788,11 @@ manager_handle_get_background_effect(struct wl_client *client,
 	struct wlr_surface *wlr_surface =
 		wlr_surface_from_resource(surface_resource);
 
-	if (surface_from_wlr_surface(wlr_surface)) {
+	struct background_effect_surface *existing =
+		surface_from_wlr_surface(wlr_surface);
+	if (existing && existing->automatic) {
+		background_effect_surface_destroy(existing);
+	} else if (existing) {
 		wl_resource_post_error(manager_resource,
 			EXT_BACKGROUND_EFFECT_MANAGER_V1_ERROR_BACKGROUND_EFFECT_EXISTS,
 			"The wl_surface object already has a "
@@ -991,6 +996,7 @@ background_effect_set_internal_pending(struct wlr_surface *wlr_surface,
 	if (!surface) {
 		return;
 	}
+	surface->automatic = false;
 	surface->pending.strength_scale = strength_scale;
 	surface->pending.liquid = liquid;
 	surface->pending.corner_radius = corner_radius;
@@ -1012,6 +1018,37 @@ background_effect_set_internal(struct wlr_surface *wlr_surface,
 		surface_from_wlr_surface(wlr_surface);
 	if (!surface) {
 		return;
+	}
+	surface_synced_move_state(&surface->current, &surface->pending);
+	blur_nodes_update(surface);
+}
+
+void
+background_effect_set_automatic(struct wlr_surface *wlr_surface,
+		const pixman_region32_t *region, int corner_radius)
+{
+	struct background_effect_surface *surface =
+		surface_from_wlr_surface(wlr_surface);
+	if (surface && !surface->automatic) {
+		return;
+	}
+	if (!surface && !region) {
+		return;
+	}
+	if (!surface) {
+		surface = get_internal_surface(wlr_surface, region);
+		if (!surface) {
+			return;
+		}
+		surface->automatic = true;
+	}
+	surface->pending.strength_scale = 1.0f;
+	surface->pending.liquid = 0.0f;
+	surface->pending.corner_radius = corner_radius;
+	if (region) {
+		pixman_region32_copy(&surface->pending.blur_region, region);
+	} else {
+		pixman_region32_clear(&surface->pending.blur_region);
 	}
 	surface_synced_move_state(&surface->current, &surface->pending);
 	blur_nodes_update(surface);

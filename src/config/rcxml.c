@@ -1420,6 +1420,10 @@ entry(xmlNode *node, char *nodename, char *content)
 		}
 	} else if (!strcasecmp(nodename, "strength.blur")) {
 		set_float(content, &rc.blur.strength);
+	} else if (!strcasecmp(nodename, "translucentWindows.blur")) {
+		set_bool(content, &rc.blur.translucent_windows);
+	} else if (!strcasecmp(nodename, "windowRadius.blur")) {
+		rc.blur.window_radius = atoi(content);
 	} else if (!strcasecmp(nodename, "refraction.liquid")) {
 		set_float(content, &rc.liquid.refraction);
 	} else if (!strcasecmp(nodename, "saturation.liquid")) {
@@ -1880,6 +1884,8 @@ rcxml_init(void)
 	rc.blur.contrast = 0.9f;
 	rc.blur.saturation = 1.1f;
 	rc.blur.strength = 1.0f;
+	rc.blur.translucent_windows = false;
+	rc.blur.window_radius = 8;
 	rc.liquid.refraction = 1.5f;
 	rc.liquid.saturation = 1.7f;
 	rc.liquid.highlight = 1.0f;
@@ -2200,6 +2206,9 @@ post_processing(void)
 	}
 	if (rc.blur.radius < 0) {
 		rc.blur.radius = 0;
+	}
+	if (rc.blur.window_radius < 0) {
+		rc.blur.window_radius = 0;
 	}
 	if (rc.blur.noise < 0.0f) {
 		rc.blur.noise = 0.0f;

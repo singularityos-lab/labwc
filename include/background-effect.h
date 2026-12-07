@@ -69,4 +69,7 @@ void background_effect_set_internal_pending(struct wlr_surface *surface,
 	const pixman_region32_t *region, float strength_scale, float liquid,
 	int corner_radius);
 
+void background_effect_set_automatic(struct wlr_surface *surface,
+	const pixman_region32_t *region, int corner_radius);
+
 #endif /* LABWC_BACKGROUND_EFFECT_H */

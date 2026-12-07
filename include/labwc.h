@@ -373,6 +373,7 @@ extern struct server server;
 
 void xdg_popup_create(struct view *view, struct wlr_xdg_popup *wlr_popup);
 void xdg_shell_init(void);
+void xdg_view_update_translucent_blur(struct view *view);
 void xdg_shell_finish(void);
 
 /*
