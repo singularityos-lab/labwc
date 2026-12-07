@@ -23,6 +23,7 @@
 #include "menu/menu.h"
 #include "protocols/singularity-input-share.h"
 #include "protocols/singularity-key-hold.h"
+#include "protocols/singularity-pulse.h"
 #include "session-lock.h"
 #include "view.h"
 #include "workspaces.h"
@@ -543,6 +544,17 @@ handle_compositor_keybindings(struct keyboard *keyboard,
 		event->state == WL_KEYBOARD_KEY_STATE_PRESSED);
 
 	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+		if (singularity_pulse_key(keyinfo.raw.syms, keyinfo.raw.nr_syms,
+				false)) {
+			singularity_key_hold_release(event->keycode);
+			cur_keybind = NULL;
+			if (key_state_corresponding_press_event_was_bound(
+					event->keycode)) {
+				key_state_bound_key_remove(event->keycode);
+				return LAB_KEY_HANDLED_TRUE;
+			}
+			return LAB_KEY_HANDLED_FALSE;
+		}
 		if (singularity_key_hold_release(event->keycode)) {
 			cur_keybind = NULL;
 			if (key_state_corresponding_press_event_was_bound(
@@ -575,6 +587,12 @@ handle_compositor_keybindings(struct keyboard *keyboard,
 	if (handle_change_vt_key(keyboard, &keyinfo.translated)) {
 		key_state_store_pressed_key_as_bound(event->keycode);
 		return LAB_KEY_HANDLED_TRUE_AND_VT_CHANGED;
+	}
+
+	if (singularity_pulse_key(keyinfo.raw.syms, keyinfo.raw.nr_syms, true)) {
+		key_state_store_pressed_key_as_bound(event->keycode);
+		cur_keybind = NULL;
+		return LAB_KEY_HANDLED_TRUE;
 	}
 
 	if (singularity_key_hold_active()) {

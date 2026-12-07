@@ -24,6 +24,7 @@ server_protocols = [
 	'singularity-projection-unstable-v1.xml',
 	'singularity-blur-unstable-v1.xml',
 	'singularity-key-hold-unstable-v1.xml',
+	'singularity-pulse-unstable-v1.xml',
 	'singularity-input-share-unstable-v1.xml',
 	'singularity-brightness-unstable-v1.xml',
 	'singularity-pacing-unstable-v1.xml',

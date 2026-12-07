@@ -42,6 +42,7 @@
 #include "protocols/singularity-input-share.h"
 #include "protocols/singularity-key-hold.h"
 #include "protocols/singularity-pip.h"
+#include "protocols/singularity-pulse.h"
 #include "protocols/singularity-tiling.h"
 #include "ssd.h"
 #include "view.h"
@@ -999,6 +1000,10 @@ handle_motion(struct wl_listener *listener, void *data)
 		singularity_input_share_motion(event->delta_x, event->delta_y);
 		return;
 	}
+	if (singularity_pulse_motion(&event->pointer->base, event->delta_x,
+			event->delta_y)) {
+		return;
+	}
 	cursor_set_visible(seat, /* visible */ true);
 
 	if (seat->cursor_scroll_wheel_emulation) {
@@ -1064,6 +1069,9 @@ handle_motion_absolute(struct wl_listener *listener, void *data)
 	double lx, ly;
 	wlr_cursor_absolute_to_layout_coords(seat->cursor,
 		&event->pointer->base, event->x, event->y, &lx, &ly);
+	if (singularity_pulse_motion_absolute(&event->pointer->base, lx, ly)) {
+		return;
+	}
 
 	double dx = lx - seat->cursor->x;
 	double dy = ly - seat->cursor->y;
@@ -1417,6 +1425,10 @@ handle_button(struct wl_listener *listener, void *data)
 	if (singularity_input_share_active()) {
 		singularity_input_share_button(event->button,
 			event->state == WL_POINTER_BUTTON_STATE_PRESSED);
+		return;
+	}
+	if (singularity_pulse_button(event->button,
+			event->state == WL_POINTER_BUTTON_STATE_PRESSED)) {
 		return;
 	}
 	cursor_set_visible(seat, /* visible */ true);

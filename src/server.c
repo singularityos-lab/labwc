@@ -100,6 +100,7 @@
 #include "input/tablet-state.h"
 #include "protocols/singularity-input-share.h"
 #include "protocols/singularity-key-hold.h"
+#include "protocols/singularity-pulse.h"
 #include "workspaces.h"
 #include "xwayland.h"
 #include "protocols/singularity-snap.h"
@@ -1087,6 +1088,7 @@ server_init(void)
 	singularity_gesture_init();
 	singularity_blur_init();
 	singularity_key_hold_init();
+	singularity_pulse_init();
 	singularity_input_share_init();
 	singularity_motion_init();
 	singularity_stage_init();

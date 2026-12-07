@@ -6,6 +6,7 @@ labwc_sources += files(
   'singularity-pip.c',
   'singularity-projection.c',
   'singularity-key-hold.c',
+  'singularity-pulse.c',
   'singularity-input-share.c',
   'singularity-motion.c',
   'singularity-snap.c',

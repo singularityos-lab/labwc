@@ -10,6 +10,7 @@
 #include "labwc.h"
 #include "idle.h"
 #include "protocols/singularity-gesture.h"
+#include "protocols/singularity-pulse.h"
 #include "protocols/singularity-tiling.h"
 #include "workspaces.h"
 
@@ -428,6 +429,9 @@ handle_hold_begin(struct wl_listener *listener, void *data)
 	struct wlr_pointer_hold_begin_event *event = data;
 
 	idle_manager_notify_activity(seat->wlr_seat);
+	if (event->fingers == 1) {
+		singularity_pulse_hold_begin();
+	}
 	cursor_set_visible(seat, /* visible */ true);
 
 	wlr_pointer_gestures_v1_send_hold_begin(seat->pointer_gestures,
@@ -441,6 +445,7 @@ handle_hold_end(struct wl_listener *listener, void *data)
 	struct wlr_pointer_hold_end_event *event = data;
 
 	idle_manager_notify_activity(seat->wlr_seat);
+	singularity_pulse_hold_end(event->cancelled);
 	cursor_set_visible(seat, /* visible */ true);
 
 	wlr_pointer_gestures_v1_send_hold_end(seat->pointer_gestures,
