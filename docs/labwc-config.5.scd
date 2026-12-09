@@ -1018,7 +1018,6 @@ overrideInhibition="">*
 ```
   A-Tab - next window
   A-S-Tab - previous window
-  W-Return - lab-sensible-terminal
   A-F4 - close window
   W-a - toggle maximize
   W-d - toggle show-desktop
