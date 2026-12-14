@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <scenefx/types/wlr_scene.h>
+#include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_session_lock_v1.h>
 #include "common/mem.h"
 #include "common/scene-helpers.h"
@@ -326,6 +327,9 @@ handle_new_session_lock(struct wl_listener *listener, void *data)
 
 	/* Remember the focused view to restore it on unlock */
 	manager->last_active_view = server.active_view;
+	wlr_seat_keyboard_end_grab(server.seat.wlr_seat);
+	wlr_seat_pointer_end_grab(server.seat.wlr_seat);
+	wlr_seat_touch_end_grab(server.seat.wlr_seat);
 	seat_focus_surface(&server.seat, NULL);
 
 	struct output *output;
