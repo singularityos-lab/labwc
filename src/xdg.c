@@ -10,6 +10,7 @@
 #include <wlr/types/wlr_xdg_toplevel_icon_v1.h>
 #include "background-effect.h"
 #include "buffer.h"
+#include "atmosphere.h"
 #include "common/array.h"
 #include "common/box.h"
 #include "common/macros.h"
@@ -279,6 +280,7 @@ handle_commit(struct wl_listener *listener, void *data)
 	struct wlr_xdg_surface *xdg_surface = xdg_surface_from_view(view);
 	struct wlr_xdg_toplevel *toplevel = xdg_toplevel_from_view(view);
 	assert(view->surface);
+	atmosphere_view_commit(view);
 
 	if (xdg_surface->initial_commit) {
 		uint32_t serial =

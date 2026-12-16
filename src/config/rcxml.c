@@ -1882,7 +1882,7 @@ rcxml_init(void)
 	rc.shadows_enabled = false;
 	rc.atmosphere.enabled = true;
 	rc.atmosphere.strength = 1.0;
-	rc.atmosphere.rim_width = 1.5;
+	rc.atmosphere.rim_width = 0.0;
 	rc.shadows_on_tiled = false;
 
 	/* blur: SceneFX defaults (see blur_data_get_default()) */

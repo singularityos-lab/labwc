@@ -55,7 +55,13 @@ struct atmosphere_view {
 	struct wlr_scene_shadow *contact;
 	struct wlr_scene_shadow *overhead;
 	struct wlr_scene_shadow *directional[DIRECTIONAL];
+	struct wlr_scene_shadow *glow[DIRECTIONAL];
 	struct wlr_scene_shadow *rim;
+	struct wl_event_source *measure;
+	int measured_width;
+	int measured_height;
+	int client_radius;
+	bool radius_known;
 	bool active;
 	double z;
 	double z_from;
@@ -309,6 +315,9 @@ view_state(struct view *view)
 	state->tree = lab_wlr_scene_tree_create(view->scene_tree);
 	wlr_scene_node_lower_to_bottom(&state->tree->node);
 	for (int i = DIRECTIONAL - 1; i >= 0; i--) {
+		state->glow[i] = create_shadow(state->tree);
+	}
+	for (int i = DIRECTIONAL - 1; i >= 0; i--) {
 		state->directional[i] = create_shadow(state->tree);
 	}
 	state->overhead = create_shadow(state->tree);
@@ -344,14 +353,14 @@ view_shape(struct view *view, struct wlr_box *shape, int *radius)
 			.width = view->current.width,
 			.height = view->current.height,
 		};
-		*radius = square ? 0 : rc.blur.window_radius;
+		*radius = atmosphere_view_corner_radius(view);
 	}
 	return shape->width > 0 && shape->height > 0;
 }
 
 static void
-place_shadow(struct wlr_scene_shadow *shadow, const struct wlr_box *shape, int radius,
-		double offset_x, double offset_y, double sigma, double alpha)
+place_layer(struct wlr_scene_shadow *shadow, const struct wlr_box *shape, int radius,
+		double offset_x, double offset_y, double sigma, const float rgb[3], double alpha)
 {
 	if (alpha <= 0.002) {
 		wlr_scene_node_set_enabled(&shadow->node, false);
@@ -364,7 +373,7 @@ place_shadow(struct wlr_scene_shadow *shadow, const struct wlr_box *shape, int r
 	wlr_scene_shadow_set_size(shadow, shape->width + 2 * s, shape->height + 2 * s);
 	wlr_scene_shadow_set_blur_sigma(shadow, s);
 	wlr_scene_shadow_set_corner_radius(shadow, radius);
-	const float color[4] = { 0.0f, 0.0f, 0.0f, (float)fmin(alpha, 0.9) };
+	const float color[4] = { rgb[0], rgb[1], rgb[2], (float)fmin(alpha, 0.9) };
 	wlr_scene_shadow_set_color(shadow, color);
 	struct clipped_region cut = {
 		.area = {
@@ -377,6 +386,49 @@ place_shadow(struct wlr_scene_shadow *shadow, const struct wlr_box *shape, int r
 	};
 	wlr_scene_shadow_set_clipped_region(shadow, cut);
 	wlr_scene_node_set_enabled(&shadow->node, true);
+}
+
+static void
+place_shadow(struct wlr_scene_shadow *shadow, const struct wlr_box *shape, int radius,
+		double offset_x, double offset_y, double sigma, double alpha)
+{
+	static const float black[3] = { 0.0f, 0.0f, 0.0f };
+	place_layer(shadow, shape, radius, offset_x, offset_y, sigma, black, alpha);
+}
+
+/*
+ * The wall behind the window catches the wallpaper light: a soft halo
+ * in the light colour, pushed toward the source and stronger the closer
+ * the window sits to it. It stays outside the window shape.
+ */
+static void
+place_glow(struct wlr_scene_shadow *glow, const struct wlr_box *shape, int radius,
+		const struct wlr_box *frame, const struct placed_light *light, double z,
+		double strength)
+{
+	double nx = fmax(frame->x, fmin(light->x, frame->x + frame->width));
+	double ny = fmax(frame->y, fmin(light->y, frame->y + frame->height));
+	double dx = light->x - nx;
+	double dy = light->y - ny;
+	double distance = hypot(dx, dy);
+	double proximity = exp(-(distance * distance)
+		/ (2.0 * light->spread * light->spread));
+	double alpha = strength * 0.22 * proximity * light->confidence
+		* fmin(light->weight, 1.0);
+	double cx = frame->x + frame->width / 2.0;
+	double cy = frame->y + frame->height / 2.0;
+	double toward_x = light->x - cx;
+	double toward_y = light->y - cy;
+	double length = hypot(toward_x, toward_y);
+	double push = fmin(0.35 * z, length);
+	double offset_x = length > 1.0 ? toward_x / length * push : 0.0;
+	double offset_y = length > 1.0 ? toward_y / length * push : 0.0;
+	float peak = fmaxf(light->color[0], fmaxf(light->color[1], light->color[2]));
+	float rgb[3];
+	for (int c = 0; c < 3; c++) {
+		rgb[c] = powf(fminf(light->color[c] / fmaxf(peak, 1e-4f), 1.0f), 1.0f / 2.2f);
+	}
+	place_layer(glow, shape, radius, offset_x, offset_y, 10.0 + 1.2 * z, rgb, alpha);
 }
 
 static void
@@ -424,9 +476,15 @@ apply_view(struct atmosphere_view *state)
 	for (int i = 0; i < DIRECTIONAL; i++) {
 		if (i >= count) {
 			wlr_scene_node_set_enabled(&state->directional[i]->node, false);
+			wlr_scene_node_set_enabled(&state->glow[i]->node, false);
 			continue;
 		}
 		const struct placed_light *light = &lights[i];
+		struct wlr_box frame = {
+			view->current.x + shape.x, view->current.y + shape.y,
+			shape.width, shape.height,
+		};
+		place_glow(state->glow[i], &shape, radius, &frame, light, z, strength);
 		double lx = light->x - cx;
 		double ly = light->y - cy;
 		double lz = fmax(light->height - z, 1.0);
@@ -564,6 +622,9 @@ atmosphere_view_destroy(struct view *view)
 	}
 	motion_ticker_remove(&state->ticker);
 	wl_list_remove(&state->link);
+	if (state->measure) {
+		wl_event_source_remove(state->measure);
+	}
 	if (view->scene_tree) {
 		wlr_scene_node_destroy(&state->tree->node);
 	}
@@ -595,9 +656,129 @@ atmosphere_clips_view(struct view *view)
 int
 atmosphere_view_corner_radius(struct view *view)
 {
+	if (view->atmosphere && view->atmosphere->radius_known) {
+		return view->atmosphere->client_radius;
+	}
 	bool square = view->maximized == VIEW_AXIS_BOTH || view->tiled
 		|| view->singularity_scrolling_tiled;
 	return square ? 0 : rc.blur.window_radius;
+}
+
+/*
+ * A client-side decorated window rounds its own corners, and only the
+ * client knows the radius. Read it back from the alpha of the top-left
+ * corner of the window geometry: the 50% coverage contour crosses the
+ * diagonal at r * (1 - 1/sqrt(2)) from the corner.
+ */
+#define CORNER_PROBE 48
+
+static bool
+measure_client_radius(struct view *view, int *radius)
+{
+	struct wlr_surface *surface = view->surface;
+	struct wlr_xdg_surface *xdg = xdg_surface_from_view(view);
+	if (!surface || !xdg || surface->current.transform != WL_OUTPUT_TRANSFORM_NORMAL) {
+		return false;
+	}
+	struct wlr_texture *texture = wlr_surface_get_texture(surface);
+	if (!texture) {
+		return false;
+	}
+	int scale = surface->current.scale > 0 ? surface->current.scale : 1;
+	struct wlr_box geometry = xdg->geometry;
+	int size = CORNER_PROBE;
+	size = MIN(size, geometry.width * scale / 2);
+	size = MIN(size, geometry.height * scale / 2);
+	struct wlr_box probe = {
+		.x = geometry.x * scale,
+		.y = geometry.y * scale,
+		.width = size,
+		.height = size,
+	};
+	if (size < 2 || probe.x + size > (int)texture->width
+			|| probe.y + size > (int)texture->height) {
+		return false;
+	}
+	uint32_t format = wlr_texture_preferred_read_format(texture);
+	if (format == DRM_FORMAT_XRGB8888 || format == DRM_FORMAT_XBGR8888) {
+		*radius = 0;
+		return true;
+	}
+	if (format != DRM_FORMAT_ARGB8888) {
+		format = DRM_FORMAT_ABGR8888;
+	}
+	uint8_t pixels[CORNER_PROBE * CORNER_PROBE * 4];
+	bool read = wlr_texture_read_pixels(texture, &(struct wlr_texture_read_pixels_options) {
+		.data = pixels,
+		.format = format,
+		.stride = size * 4,
+		.src_box = probe,
+	});
+	if (!read) {
+		return false;
+	}
+	double previous = 0.0;
+	for (int t = 0; t < size; t++) {
+		double alpha = pixels[(t * size + t) * 4 + 3] / 255.0;
+		if (alpha < 0.5) {
+			previous = alpha;
+			continue;
+		}
+		if (t == 0) {
+			*radius = 0;
+			return true;
+		}
+		double crossing = t - 0.5 + (0.5 - previous) / fmax(alpha - previous, 1e-3);
+		double pixels_radius = crossing / (1.0 - M_SQRT1_2);
+		*radius = (int)lround(pixels_radius / scale);
+		return true;
+	}
+	return false;
+}
+
+static int
+handle_measure(void *data)
+{
+	struct atmosphere_view *state = data;
+	struct view *view = state->view;
+	int radius;
+	if (!view->mapped || !measure_client_radius(view, &radius)) {
+		return 0;
+	}
+	bool changed = !state->radius_known || state->client_radius != radius;
+	state->client_radius = radius;
+	state->radius_known = true;
+	if (changed) {
+		wlr_log(WLR_INFO, "atmosphere: %s corner radius %d",
+			view->app_id ? view->app_id : "window", radius);
+		view_update_scrolling_clip(view);
+		apply_view(state);
+	}
+	return 0;
+}
+
+void
+atmosphere_view_commit(struct view *view)
+{
+	if (!atmo.initialized || !atmosphere_clips_view(view)) {
+		return;
+	}
+	struct atmosphere_view *state = view_state(view);
+	if (!state || !(view->surface->current.committed & WLR_SURFACE_STATE_BUFFER)) {
+		return;
+	}
+	struct wlr_box geometry = xdg_surface_from_view(view)->geometry;
+	if (state->radius_known && geometry.width == state->measured_width
+			&& geometry.height == state->measured_height) {
+		return;
+	}
+	state->measured_width = geometry.width;
+	state->measured_height = geometry.height;
+	if (!state->measure) {
+		state->measure = wl_event_loop_add_timer(server.wl_event_loop,
+			handle_measure, state);
+	}
+	wl_event_source_timer_update(state->measure, 60);
 }
 
 /* Analysis: readback on the main thread, the rest on a worker */

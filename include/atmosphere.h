@@ -44,6 +44,7 @@ bool atmosphere_enabled(void);
 void atmosphere_view_update(struct view *view);
 void atmosphere_view_destroy(struct view *view);
 void atmosphere_view_set_active(struct view *view, bool active);
+void atmosphere_view_commit(struct view *view);
 int atmosphere_view_corner_radius(struct view *view);
 /* Whether the view's client-side decorations are clipped to its geometry */
 bool atmosphere_clips_view(struct view *view);
