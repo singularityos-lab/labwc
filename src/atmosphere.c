@@ -1,0 +1,1033 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Atmosphere: the desktop as a 2.5D scene lit by its wallpaper.
+ *
+ * The wallpaper frame each output really shows (the background layer
+ * surface, as cropped and scaled by its client) is analyzed into at most
+ * four virtual lights. Windows get a visual elevation from their state;
+ * their shadows are cast away from those lights and their outline catches
+ * a thin rim of light on the sides that face them. Elevation is visual
+ * only and never changes stacking, and nothing is drawn over the pixels
+ * of a client: shadows fall outside the window and the rim lies just
+ * outside its edge.
+ */
+#define _GNU_SOURCE
+#include "atmosphere.h"
+#include <assert.h>
+#include <drm_fourcc.h>
+#include <fcntl.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <cairo.h>
+#include <scenefx/types/wlr_scene.h>
+#include <wlr/render/wlr_texture.h>
+#include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_output_layout.h>
+#include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/util/log.h>
+#include "buffer.h"
+#include "common/mem.h"
+#include "common/scene-helpers.h"
+#include "config/rcxml.h"
+#include "labwc.h"
+#include "motion.h"
+#include "output.h"
+#include "ssd.h"
+#include "view.h"
+
+#define DIRECTIONAL (ATMOSPHERE_MAX_LIGHTS * 2)
+#define FADE_MS 350
+#define ELEVATION_MS 160
+#define DEBOUNCE_MS 120
+#define MIN_INTERVAL_MS 1000
+
+#define Z_INACTIVE 12.0
+#define Z_ACTIVE 28.0
+#define Z_DRAG 6.0
+#define Z_SETTLED 3.0
+
+struct atmosphere_view {
+	struct view *view;
+	struct wlr_scene_tree *tree;
+	struct wlr_scene_shadow *contact;
+	struct wlr_scene_shadow *overhead;
+	struct wlr_scene_shadow *directional[DIRECTIONAL];
+	struct wlr_scene_shadow *rim;
+	bool active;
+	double z;
+	double z_from;
+	double z_to;
+	int64_t start_ns;
+	struct motion_ticker ticker;
+	struct wl_list link;
+};
+
+struct atmosphere_output {
+	struct output *output;
+	struct wl_list link;
+
+	struct atmosphere_environment from;
+	struct atmosphere_environment to;
+	bool has_environment;
+	bool fading;
+	int64_t fade_start_ns;
+
+	struct wlr_surface *background;
+	struct wlr_scene_tree *background_tree;
+	struct wl_listener background_destroy;
+	struct wl_event_source *debounce;
+	int64_t last_analysis_ns;
+	bool job_running;
+	bool job_again;
+
+	float weights[ATMOSPHERE_GRID * ATMOSPHERE_GRID];
+	bool has_weights;
+	struct wlr_scene_tree *diagnostics;
+};
+
+struct analysis_job {
+	struct atmosphere_output *target;
+	unsigned long generation;
+	unsigned char *pixels;
+	int width, height, stride;
+	bool bgra;
+	bool opaque;
+	struct atmosphere_environment environment;
+	float weights[ATMOSPHERE_GRID * ATMOSPHERE_GRID];
+};
+
+/* An effective light in layout coordinates, after crossfade */
+struct placed_light {
+	double x, y;
+	double height;
+	double spread;
+	float color[3];
+	double weight;
+	double radius;
+	double confidence;
+};
+
+static struct {
+	bool initialized;
+	bool enabled;
+	bool diagnostics;
+	struct wl_list views;
+	struct wl_list outputs;
+	struct motion_ticker fade_ticker;
+	int pipe[2];
+	struct wl_event_source *pipe_source;
+	unsigned long generation;
+	unsigned long version;
+	struct wlr_scene_tree *diagnostics_tree;
+} atmo;
+
+static void apply_view(struct atmosphere_view *state);
+static void refresh_output(struct atmosphere_output *out);
+static void update_diagnostics(struct atmosphere_output *out);
+
+static struct atmosphere_output *
+output_state(struct output *output, bool create)
+{
+	struct atmosphere_output *out;
+	wl_list_for_each(out, &atmo.outputs, link) {
+		if (out->output == output) {
+			return out;
+		}
+	}
+	if (!create) {
+		return NULL;
+	}
+	out = znew(*out);
+	out->output = output;
+	wl_list_init(&out->background_destroy.link);
+	wl_list_insert(&atmo.outputs, &out->link);
+	return out;
+}
+
+static bool
+output_alive(struct atmosphere_output *candidate)
+{
+	struct atmosphere_output *out;
+	wl_list_for_each(out, &atmo.outputs, link) {
+		if (out == candidate) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void
+neutral_environment(struct atmosphere_environment *env)
+{
+	memset(env, 0, sizeof(*env));
+	env->lights[0] = (struct atmosphere_light) {
+		.u = 0.5f,
+		.v = 0.0f,
+		.color = { 1.0f, 1.0f, 1.0f },
+		.energy = 1.0f,
+		.radius = 1.0f,
+		.confidence = 0.0f,
+	};
+	env->count = 1;
+	env->ambient[0] = env->ambient[1] = env->ambient[2] = 0.2f;
+}
+
+static double
+fade_progress(struct atmosphere_output *out, int64_t now)
+{
+	if (!out->fading) {
+		return 1.0;
+	}
+	if (!motion_enabled()) {
+		return 1.0;
+	}
+	double t = (double)(now - out->fade_start_ns) / (FADE_MS * 1000000.0);
+	if (t >= 1.0) {
+		return 1.0;
+	}
+	return motion_ease(MOTION_CURVE_STANDARD, t < 0.0 ? 0.0 : t);
+}
+
+static int
+placed_lights(struct atmosphere_output *out, struct placed_light *lights,
+		float ambient[3])
+{
+	struct atmosphere_environment neutral;
+	const struct atmosphere_environment *from = &out->from;
+	const struct atmosphere_environment *to = &out->to;
+	if (!out->has_environment) {
+		neutral_environment(&neutral);
+		from = to = &neutral;
+	}
+	double t = fade_progress(out, motion_now_ns());
+	struct wlr_box box;
+	wlr_output_layout_get_box(server.output_layout, out->output->wlr_output, &box);
+	double diagonal = hypot(box.width, box.height);
+	int count = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		const struct atmosphere_environment *env = pass ? to : from;
+		double share = pass ? t : 1.0 - t;
+		if (share <= 0.001) {
+			continue;
+		}
+		for (int i = 0; i < env->count && count < DIRECTIONAL; i++) {
+			const struct atmosphere_light *light = &env->lights[i];
+			struct placed_light *placed = &lights[count++];
+			placed->x = box.x + light->u * box.width;
+			placed->y = box.y + light->v * box.height;
+			placed->height = 0.55 * diagonal;
+			placed->spread = (0.35 + light->radius) * diagonal;
+			placed->radius = light->radius;
+			placed->confidence = light->confidence;
+			placed->weight = share * light->energy;
+			for (int c = 0; c < 3; c++) {
+				placed->color[c] = light->color[c];
+			}
+		}
+	}
+	for (int c = 0; c < 3; c++) {
+		ambient[c] = (1.0 - t) * from->ambient[c] + t * to->ambient[c];
+	}
+	return count;
+}
+
+static double
+target_elevation(struct atmosphere_view *state)
+{
+	struct view *view = state->view;
+	double z = state->active ? Z_ACTIVE : Z_INACTIVE;
+	if (view->maximized == VIEW_AXIS_BOTH || view->tiled
+			|| view->singularity_scrolling_tiled) {
+		z = Z_SETTLED;
+	}
+	if (server.input_mode == LAB_INPUT_STATE_MOVE && server.grabbed_view == view) {
+		z += Z_DRAG;
+	}
+	return z;
+}
+
+static void
+handle_elevation_tick(struct motion_ticker *ticker, int64_t now)
+{
+	struct atmosphere_view *state = wl_container_of(ticker, state, ticker);
+	double t = (double)(now - state->start_ns) / (ELEVATION_MS * 1000000.0);
+	if (t >= 1.0 || !motion_enabled()) {
+		state->z = state->z_to;
+		motion_ticker_remove(ticker);
+	} else {
+		double eased = motion_ease(MOTION_CURVE_STANDARD, t < 0.0 ? 0.0 : t);
+		state->z = state->z_from + (state->z_to - state->z_from) * eased;
+	}
+	apply_view(state);
+}
+
+static void
+handle_fade_tick(struct motion_ticker *ticker, int64_t now)
+{
+	bool running = false;
+	struct atmosphere_output *out;
+	wl_list_for_each(out, &atmo.outputs, link) {
+		if (!out->fading) {
+			continue;
+		}
+		if (fade_progress(out, now) >= 1.0) {
+			out->from = out->to;
+			out->fading = false;
+		} else {
+			running = true;
+		}
+		refresh_output(out);
+	}
+	if (!running) {
+		motion_ticker_remove(ticker);
+	}
+}
+
+static struct wlr_scene_shadow *
+create_shadow(struct wlr_scene_tree *tree)
+{
+	const float black[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	struct wlr_scene_shadow *shadow = wlr_scene_shadow_create(tree, 1, 1, 0, 1.0f, black);
+	wlr_scene_node_set_enabled(&shadow->node, false);
+	return shadow;
+}
+
+static struct atmosphere_view *
+view_state(struct view *view)
+{
+	if (view->atmosphere) {
+		return view->atmosphere;
+	}
+	if (!view->scene_tree) {
+		return NULL;
+	}
+	struct atmosphere_view *state = znew(*state);
+	state->view = view;
+	state->tree = lab_wlr_scene_tree_create(view->scene_tree);
+	wlr_scene_node_lower_to_bottom(&state->tree->node);
+	for (int i = DIRECTIONAL - 1; i >= 0; i--) {
+		state->directional[i] = create_shadow(state->tree);
+	}
+	state->overhead = create_shadow(state->tree);
+	state->contact = create_shadow(state->tree);
+	state->rim = create_shadow(state->tree);
+	state->active = server.active_view == view;
+	state->z = state->z_from = state->z_to = target_elevation(state);
+	state->ticker.tick = handle_elevation_tick;
+	wl_list_init(&state->ticker.link);
+	wl_list_insert(&atmo.views, &state->link);
+	view->atmosphere = state;
+	return state;
+}
+
+static bool
+view_shape(struct view *view, struct wlr_box *shape, int *radius)
+{
+	struct border margin = ssd_get_margin(view->ssd);
+	bool square = view->maximized == VIEW_AXIS_BOTH || view->tiled
+		|| view->singularity_scrolling_tiled;
+	if (margin.top || margin.left || margin.right || margin.bottom) {
+		*shape = (struct wlr_box) {
+			.x = -margin.left,
+			.y = -margin.top,
+			.width = view->current.width + margin.left + margin.right,
+			.height = view->current.height + margin.top + margin.bottom,
+		};
+		*radius = square ? 0 : rc.corner_radius;
+	} else {
+		*shape = (struct wlr_box) {
+			.x = 0,
+			.y = 0,
+			.width = view->current.width,
+			.height = view->current.height,
+		};
+		*radius = square ? 0 : rc.blur.window_radius;
+	}
+	return shape->width > 0 && shape->height > 0;
+}
+
+static void
+place_shadow(struct wlr_scene_shadow *shadow, const struct wlr_box *shape, int radius,
+		double offset_x, double offset_y, double sigma, double alpha)
+{
+	if (alpha <= 0.002) {
+		wlr_scene_node_set_enabled(&shadow->node, false);
+		return;
+	}
+	int s = (int)ceil(sigma);
+	int ox = (int)lround(offset_x);
+	int oy = (int)lround(offset_y);
+	wlr_scene_node_set_position(&shadow->node, shape->x + ox - s, shape->y + oy - s);
+	wlr_scene_shadow_set_size(shadow, shape->width + 2 * s, shape->height + 2 * s);
+	wlr_scene_shadow_set_blur_sigma(shadow, s);
+	wlr_scene_shadow_set_corner_radius(shadow, radius);
+	const float color[4] = { 0.0f, 0.0f, 0.0f, (float)fmin(alpha, 0.9) };
+	wlr_scene_shadow_set_color(shadow, color);
+	struct clipped_region cut = {
+		.area = {
+			.x = s - ox,
+			.y = s - oy,
+			.width = shape->width,
+			.height = shape->height,
+		},
+		.corners = corner_radii_all(radius),
+	};
+	wlr_scene_shadow_set_clipped_region(shadow, cut);
+	wlr_scene_node_set_enabled(&shadow->node, true);
+}
+
+static void
+apply_view(struct atmosphere_view *state)
+{
+	struct view *view = state->view;
+	bool visible = atmo.enabled && view->mapped && !view->minimized && !view->fullscreen
+		&& view->scene_tree && output_is_usable(view->output);
+	struct wlr_box shape = {0};
+	int radius = 0;
+	if (visible) {
+		visible = view_shape(view, &shape, &radius);
+	}
+	wlr_scene_node_set_enabled(&state->tree->node, visible);
+	if (!visible) {
+		return;
+	}
+	wlr_scene_node_lower_to_bottom(&state->tree->node);
+
+	struct atmosphere_output *out = output_state(view->output, true);
+	struct placed_light lights[DIRECTIONAL];
+	float ambient[3];
+	int count = placed_lights(out, lights, ambient);
+	double strength = rc.atmosphere.strength;
+	double z = state->z;
+
+	double cx = view->current.x + shape.x + shape.width / 2.0;
+	double cy = view->current.y + shape.y + shape.height / 2.0;
+
+	double confidence = 0.0;
+	double weight_sum = 0.0;
+	for (int i = 0; i < count; i++) {
+		confidence += lights[i].confidence * lights[i].weight;
+		weight_sum += lights[i].weight;
+	}
+	confidence = weight_sum > 0.0 ? confidence / weight_sum : 0.0;
+
+	place_shadow(state->contact, &shape, radius, 0.0, 1.0, 1.5 + 0.05 * z,
+		strength * 0.30 * fmax(1.0 - z / 80.0, 0.4));
+	place_shadow(state->overhead, &shape, radius, 0.0, 0.3 * z, 6.0 + 0.75 * z,
+		strength * (0.22 + 0.12 * (1.0 - confidence)));
+
+	struct wlr_scene_atmosphere_light rim_lights[WLR_SCENE_ATMOSPHERE_LIGHTS];
+	int rim_count = 0;
+	for (int i = 0; i < DIRECTIONAL; i++) {
+		if (i >= count) {
+			wlr_scene_node_set_enabled(&state->directional[i]->node, false);
+			continue;
+		}
+		const struct placed_light *light = &lights[i];
+		double lx = light->x - cx;
+		double ly = light->y - cy;
+		double lz = fmax(light->height - z, 1.0);
+		double offset_x = -lx / lz * z;
+		double offset_y = -ly / lz * z;
+		double length = hypot(offset_x, offset_y);
+		double limit = 0.8 * z;
+		if (length > limit) {
+			offset_x *= limit / length;
+			offset_y *= limit / length;
+		}
+		double sigma = fmin(fmax(4.0 + z * (0.45 + 2.0 * light->radius), 4.0), 72.0);
+		double share = light->weight * (0.35 + 0.65 * light->confidence);
+		place_shadow(state->directional[i], &shape, radius, offset_x, offset_y,
+			sigma, strength * 0.40 * share);
+
+		if (rim_count < WLR_SCENE_ATMOSPHERE_LIGHTS) {
+			struct wlr_scene_atmosphere_light *rim = &rim_lights[rim_count++];
+			rim->x = light->x;
+			rim->y = light->y;
+			rim->z = lz;
+			rim->radius = light->spread;
+			for (int c = 0; c < 3; c++) {
+				rim->color[c] = light->color[c] * share * 1.2 * strength;
+			}
+		}
+	}
+
+	double rim_width = rc.atmosphere.rim_width;
+	if (rim_width <= 0.0) {
+		wlr_scene_node_set_enabled(&state->rim->node, false);
+		return;
+	}
+	int w = (int)ceil(rim_width) + 1;
+	double ambient_luma = fmax(0.2126 * ambient[0] + 0.7152 * ambient[1]
+		+ 0.0722 * ambient[2], 1e-4);
+	float rim_ambient[3];
+	for (int c = 0; c < 3; c++) {
+		rim_ambient[c] = fmin(ambient[c] / ambient_luma, 2.0) * 0.06 * strength;
+	}
+	wlr_scene_node_set_position(&state->rim->node, shape.x - w, shape.y - w);
+	wlr_scene_shadow_set_size(state->rim, shape.width + 2 * w, shape.height + 2 * w);
+	wlr_scene_shadow_set_corner_radius(state->rim, radius);
+	struct wlr_box rim_shape = { w, w, shape.width, shape.height };
+	struct wlr_scene_atmosphere_light layout_lights[WLR_SCENE_ATMOSPHERE_LIGHTS];
+	for (int i = 0; i < rim_count; i++) {
+		layout_lights[i] = rim_lights[i];
+	}
+	wlr_scene_shadow_set_rim(state->rim, &rim_shape, rim_width, rim_ambient,
+		layout_lights, rim_count);
+	wlr_scene_node_set_enabled(&state->rim->node, true);
+}
+
+static void
+refresh_output(struct atmosphere_output *out)
+{
+	struct atmosphere_view *state;
+	wl_list_for_each(state, &atmo.views, link) {
+		if (state->view->output == out->output) {
+			apply_view(state);
+		}
+	}
+	update_diagnostics(out);
+}
+
+static void
+refresh_all(void)
+{
+	struct atmosphere_view *state;
+	wl_list_for_each(state, &atmo.views, link) {
+		apply_view(state);
+	}
+	struct atmosphere_output *out;
+	wl_list_for_each(out, &atmo.outputs, link) {
+		update_diagnostics(out);
+	}
+}
+
+void
+atmosphere_view_update(struct view *view)
+{
+	if (!atmo.initialized) {
+		return;
+	}
+	struct atmosphere_view *state = view_state(view);
+	if (!state) {
+		return;
+	}
+	state->active = server.active_view == view;
+	double target = target_elevation(state);
+	if (target != state->z_to) {
+		state->z_from = state->z;
+		state->z_to = target;
+		state->start_ns = motion_now_ns();
+		if (motion_enabled() && view->mapped) {
+			motion_ticker_add(&state->ticker);
+		} else {
+			state->z = target;
+		}
+	}
+	apply_view(state);
+}
+
+void
+atmosphere_view_set_active(struct view *view, bool active)
+{
+	if (!atmo.initialized) {
+		return;
+	}
+	struct atmosphere_view *state = view_state(view);
+	if (!state) {
+		return;
+	}
+	state->active = active;
+	double target = target_elevation(state);
+	if (target != state->z_to) {
+		state->z_from = state->z;
+		state->z_to = target;
+		state->start_ns = motion_now_ns();
+		if (motion_enabled() && view->mapped) {
+			motion_ticker_add(&state->ticker);
+		} else {
+			state->z = target;
+		}
+	}
+	apply_view(state);
+}
+
+void
+atmosphere_view_destroy(struct view *view)
+{
+	struct atmosphere_view *state = view->atmosphere;
+	if (!state) {
+		return;
+	}
+	motion_ticker_remove(&state->ticker);
+	wl_list_remove(&state->link);
+	if (view->scene_tree) {
+		wlr_scene_node_destroy(&state->tree->node);
+	}
+	view->atmosphere = NULL;
+	free(state);
+}
+
+bool
+atmosphere_clips_view(struct view *view)
+{
+	if (!atmo.initialized || !atmo.enabled || view->fullscreen
+			|| view->type != LAB_XDG_SHELL_VIEW || !view->surface) {
+		return false;
+	}
+	struct border margin = ssd_get_margin(view->ssd);
+	if (margin.top || margin.left || margin.right || margin.bottom) {
+		return false;
+	}
+	struct wlr_xdg_surface *xdg = xdg_surface_from_view(view);
+	struct wlr_box geometry = xdg->geometry;
+	if (wlr_box_empty(&geometry)) {
+		return false;
+	}
+	return geometry.x > 0 || geometry.y > 0
+		|| geometry.width < view->surface->current.width
+		|| geometry.height < view->surface->current.height;
+}
+
+int
+atmosphere_view_corner_radius(struct view *view)
+{
+	bool square = view->maximized == VIEW_AXIS_BOTH || view->tiled
+		|| view->singularity_scrolling_tiled;
+	return square ? 0 : rc.blur.window_radius;
+}
+
+/* Analysis: readback on the main thread, the rest on a worker */
+
+static void *
+analysis_worker(void *data)
+{
+	struct analysis_job *job = data;
+	if (job->opaque) {
+		size_t bytes = (size_t)job->stride * job->height;
+		for (size_t i = 3; i < bytes; i += 4) {
+			job->pixels[i] = 255;
+		}
+	}
+	atmosphere_analyze(job->pixels, job->width, job->height, job->stride, job->bgra,
+		&job->environment, job->weights, NULL);
+	free(job->pixels);
+	job->pixels = NULL;
+	ssize_t written = write(atmo.pipe[1], &job, sizeof(job));
+	if (written != sizeof(job)) {
+		free(job);
+	}
+	return NULL;
+}
+
+static bool
+environment_close(const struct atmosphere_environment *a,
+		const struct atmosphere_environment *b)
+{
+	if (a->count != b->count) {
+		return false;
+	}
+	for (int i = 0; i < a->count; i++) {
+		const struct atmosphere_light *x = &a->lights[i];
+		const struct atmosphere_light *y = &b->lights[i];
+		if (fabsf(x->u - y->u) > 0.01f || fabsf(x->v - y->v) > 0.01f
+				|| fabsf(x->energy - y->energy) > 0.02f
+				|| fabsf(x->color[0] - y->color[0]) > 0.02f
+				|| fabsf(x->color[2] - y->color[2]) > 0.02f) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void start_analysis(struct atmosphere_output *out);
+
+static int
+handle_job_done(int fd, uint32_t mask, void *data)
+{
+	struct analysis_job *job;
+	while (read(fd, &job, sizeof(job)) == sizeof(job)) {
+		struct atmosphere_output *out = job->target;
+		if (!output_alive(out) || job->generation != atmo.generation) {
+			free(job);
+			continue;
+		}
+		out->job_running = false;
+		memcpy(out->weights, job->weights, sizeof(out->weights));
+		out->has_weights = true;
+		bool changed = !out->has_environment
+			|| !environment_close(&out->to, &job->environment);
+		if (changed) {
+			job->environment.version = ++atmo.version;
+		}
+		if (!out->has_environment) {
+			out->from = out->to = job->environment;
+			out->has_environment = true;
+			out->fading = false;
+		} else if (changed) {
+			struct placed_light unused[DIRECTIONAL];
+			float ambient[3];
+			placed_lights(out, unused, ambient);
+			if (out->fading && fade_progress(out, motion_now_ns()) < 0.5) {
+				out->to = job->environment;
+			} else {
+				out->from = out->to;
+				out->to = job->environment;
+			}
+			out->fading = true;
+			out->fade_start_ns = motion_now_ns();
+			motion_ticker_add(&atmo.fade_ticker);
+		}
+		struct atmosphere_light *main = &job->environment.lights[0];
+		wlr_log(changed ? WLR_INFO : WLR_DEBUG, "atmosphere: %s: %d lights, main at %.2f,%.2f energy %.2f "
+			"confidence %.2f", out->output->wlr_output->name,
+			job->environment.count, main->u, main->v, main->energy,
+			main->confidence);
+		free(job);
+		if (changed) {
+			refresh_output(out);
+		}
+		if (out->job_again) {
+			out->job_again = false;
+			start_analysis(out);
+		}
+	}
+	return 0;
+}
+
+static void
+start_analysis(struct atmosphere_output *out)
+{
+	if (out->job_running) {
+		out->job_again = true;
+		return;
+	}
+	if (!out->background) {
+		return;
+	}
+	struct wlr_texture *texture = wlr_surface_get_texture(out->background);
+	if (!texture) {
+		return;
+	}
+	uint32_t format = wlr_texture_preferred_read_format(texture);
+	bool bgra = true;
+	bool opaque = false;
+	switch (format) {
+	case DRM_FORMAT_ARGB8888:
+		break;
+	case DRM_FORMAT_XRGB8888:
+		opaque = true;
+		break;
+	case DRM_FORMAT_XBGR8888:
+		opaque = true;
+		bgra = false;
+		break;
+	default:
+		format = DRM_FORMAT_ABGR8888;
+		bgra = false;
+		break;
+	}
+	struct analysis_job *job = znew(*job);
+	job->target = out;
+	job->generation = atmo.generation;
+	job->width = texture->width;
+	job->height = texture->height;
+	job->stride = texture->width * 4;
+	job->bgra = bgra;
+	job->opaque = opaque;
+	job->pixels = malloc((size_t)job->stride * job->height);
+	if (!job->pixels) {
+		free(job);
+		return;
+	}
+	bool read = wlr_texture_read_pixels(texture, &(struct wlr_texture_read_pixels_options) {
+		.data = job->pixels,
+		.format = format,
+		.stride = job->stride,
+	});
+	if (!read) {
+		wlr_log(WLR_ERROR, "atmosphere: cannot read the wallpaper of %s",
+			out->output->wlr_output->name);
+		free(job->pixels);
+		free(job);
+		return;
+	}
+	pthread_t thread;
+	if (pthread_create(&thread, NULL, analysis_worker, job) != 0) {
+		free(job->pixels);
+		free(job);
+		return;
+	}
+	pthread_detach(thread);
+	out->job_running = true;
+	out->last_analysis_ns = motion_now_ns();
+}
+
+static int
+handle_debounce(void *data)
+{
+	struct atmosphere_output *out = data;
+	int64_t since = (motion_now_ns() - out->last_analysis_ns) / 1000000;
+	if (out->last_analysis_ns && since < MIN_INTERVAL_MS) {
+		wl_event_source_timer_update(out->debounce, MIN_INTERVAL_MS - (int)since);
+		return 0;
+	}
+	start_analysis(out);
+	return 0;
+}
+
+static void
+handle_background_destroy(struct wl_listener *listener, void *data)
+{
+	struct atmosphere_output *out = wl_container_of(listener, out, background_destroy);
+	wl_list_remove(&out->background_destroy.link);
+	wl_list_init(&out->background_destroy.link);
+	out->background = NULL;
+	out->background_tree = NULL;
+}
+
+void
+atmosphere_background_commit(struct output *output, struct wlr_surface *surface,
+		struct wlr_scene_tree *tree)
+{
+	if (!atmo.initialized || !output || !surface->mapped) {
+		return;
+	}
+	bool new_buffer = surface->current.committed & WLR_SURFACE_STATE_BUFFER;
+	struct atmosphere_output *out = output_state(output, true);
+	if (out->background != surface) {
+		wl_list_remove(&out->background_destroy.link);
+		out->background = surface;
+		out->background_destroy.notify = handle_background_destroy;
+		wl_signal_add(&surface->events.destroy, &out->background_destroy);
+		new_buffer = true;
+	}
+	out->background_tree = tree;
+	if (!new_buffer) {
+		return;
+	}
+	if (!out->debounce) {
+		out->debounce = wl_event_loop_add_timer(server.wl_event_loop,
+			handle_debounce, out);
+	}
+	wl_event_source_timer_update(out->debounce, DEBOUNCE_MS);
+}
+
+void
+atmosphere_background_unmap(struct output *output, struct wlr_surface *surface)
+{
+	struct atmosphere_output *out = output ? output_state(output, false) : NULL;
+	if (!out || out->background != surface) {
+		return;
+	}
+	wl_list_remove(&out->background_destroy.link);
+	wl_list_init(&out->background_destroy.link);
+	out->background = NULL;
+	out->background_tree = NULL;
+}
+
+void
+atmosphere_output_destroy(struct output *output)
+{
+	struct atmosphere_output *out = output_state(output, false);
+	if (!out) {
+		return;
+	}
+	wl_list_remove(&out->background_destroy.link);
+	if (out->debounce) {
+		wl_event_source_remove(out->debounce);
+	}
+	if (out->diagnostics) {
+		wlr_scene_node_destroy(&out->diagnostics->node);
+	}
+	wl_list_remove(&out->link);
+	free(out);
+}
+
+bool
+atmosphere_output_environment(struct output *output,
+		struct atmosphere_environment *environment)
+{
+	struct atmosphere_output *out = output_state(output, false);
+	if (!out || !out->has_environment) {
+		return false;
+	}
+	*environment = fade_progress(out, motion_now_ns()) >= 0.5 ? out->to : out->from;
+	return true;
+}
+
+/* Diagnostics: weight heatmap, light positions and spreads per output */
+
+static void
+update_diagnostics(struct atmosphere_output *out)
+{
+	if (out->diagnostics) {
+		wlr_scene_node_destroy(&out->diagnostics->node);
+		out->diagnostics = NULL;
+	}
+	if (!atmo.diagnostics || !atmo.enabled || !output_is_usable(out->output)) {
+		return;
+	}
+	struct wlr_box box;
+	wlr_output_layout_get_box(server.output_layout, out->output->wlr_output, &box);
+	out->diagnostics = lab_wlr_scene_tree_create(atmo.diagnostics_tree);
+	wlr_scene_node_set_position(&out->diagnostics->node, box.x, box.y);
+	wlr_scene_node_raise_to_top(&atmo.diagnostics_tree->node);
+
+	if (out->has_weights) {
+		float peak = 0.0f;
+		for (int i = 0; i < ATMOSPHERE_GRID * ATMOSPHERE_GRID; i++) {
+			peak = fmaxf(peak, out->weights[i]);
+		}
+		struct lab_data_buffer *heat = buffer_create_cairo(ATMOSPHERE_GRID,
+			ATMOSPHERE_GRID, 1.0f);
+		if (heat && peak > 0.0f) {
+			cairo_surface_flush(heat->surface);
+			unsigned char *data = cairo_image_surface_get_data(heat->surface);
+			int stride = cairo_image_surface_get_stride(heat->surface);
+			for (int y = 0; y < ATMOSPHERE_GRID; y++) {
+				uint32_t *row = (uint32_t *)(data + (size_t)y * stride);
+				for (int x = 0; x < ATMOSPHERE_GRID; x++) {
+					float v = out->weights[y * ATMOSPHERE_GRID + x] / peak;
+					uint32_t a = (uint32_t)(v * 170.0f);
+					uint32_t r = a;
+					uint32_t g = (uint32_t)(a * 0.35f);
+					row[x] = a << 24 | r << 16 | g << 8;
+				}
+			}
+			cairo_surface_mark_dirty(heat->surface);
+			struct wlr_scene_buffer *node = wlr_scene_buffer_create(out->diagnostics,
+				&heat->base);
+			wlr_scene_buffer_set_dest_size(node, box.width, box.height);
+		}
+		if (heat) {
+			wlr_buffer_drop(&heat->base);
+		}
+	}
+
+	struct placed_light lights[DIRECTIONAL];
+	float ambient[3];
+	int count = placed_lights(out, lights, ambient);
+	double diagonal = hypot(box.width, box.height);
+	for (int i = 0; i < count; i++) {
+		const struct placed_light *light = &lights[i];
+		int size = (int)fmax(light->radius * diagonal * 2.0, 12.0);
+		float tint = fminf(1.0f, fmaxf(light->color[0], fmaxf(light->color[1],
+			light->color[2])));
+		float color[4] = {
+			light->color[0] / tint * 0.3f,
+			light->color[1] / tint * 0.3f,
+			light->color[2] / tint * 0.3f,
+			0.3f,
+		};
+		struct wlr_scene_rect *spread = wlr_scene_rect_create(out->diagnostics,
+			size, size, color);
+		wlr_scene_rect_set_corner_radius(spread, size / 2);
+		wlr_scene_node_set_position(&spread->node,
+			(int)(light->x - box.x) - size / 2, (int)(light->y - box.y) - size / 2);
+		const float dot[4] = { 0.0f, 0.9f, 0.9f, 0.9f };
+		int dot_size = 10 + (int)(light->weight * 14.0);
+		struct wlr_scene_rect *centre = wlr_scene_rect_create(out->diagnostics,
+			dot_size, dot_size, dot);
+		wlr_scene_rect_set_corner_radius(centre, dot_size / 2);
+		wlr_scene_node_set_position(&centre->node,
+			(int)(light->x - box.x) - dot_size / 2,
+			(int)(light->y - box.y) - dot_size / 2);
+	}
+}
+
+/* Lifecycle and toggles */
+
+void
+atmosphere_init(void)
+{
+	if (atmo.initialized) {
+		return;
+	}
+	wl_list_init(&atmo.views);
+	wl_list_init(&atmo.outputs);
+	wl_list_init(&atmo.fade_ticker.link);
+	atmo.fade_ticker.tick = handle_fade_tick;
+	if (pipe2(atmo.pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
+		wlr_log_errno(WLR_ERROR, "atmosphere: cannot create the result pipe");
+		return;
+	}
+	atmo.pipe_source = wl_event_loop_add_fd(server.wl_event_loop, atmo.pipe[0],
+		WL_EVENT_READABLE, handle_job_done, NULL);
+	atmo.diagnostics_tree = lab_wlr_scene_tree_create(&server.scene->tree);
+	atmo.enabled = rc.atmosphere.enabled;
+	atmo.initialized = true;
+}
+
+void
+atmosphere_finish(void)
+{
+	if (!atmo.initialized) {
+		return;
+	}
+	atmo.generation++;
+	motion_ticker_remove(&atmo.fade_ticker);
+	struct atmosphere_view *state, *next_state;
+	wl_list_for_each_safe(state, next_state, &atmo.views, link) {
+		atmosphere_view_destroy(state->view);
+	}
+	struct atmosphere_output *out, *next_out;
+	wl_list_for_each_safe(out, next_out, &atmo.outputs, link) {
+		atmosphere_output_destroy(out->output);
+	}
+	if (atmo.pipe_source) {
+		wl_event_source_remove(atmo.pipe_source);
+	}
+	atmo.initialized = false;
+}
+
+void
+atmosphere_reconfigure(void)
+{
+	if (!atmo.initialized) {
+		return;
+	}
+	atmo.enabled = rc.atmosphere.enabled;
+	struct view *view;
+	wl_list_for_each(view, &server.views, link) {
+		view_update_scrolling_clip(view);
+	}
+	refresh_all();
+}
+
+bool
+atmosphere_enabled(void)
+{
+	return atmo.initialized && atmo.enabled;
+}
+
+void
+atmosphere_toggle(void)
+{
+	if (!atmo.initialized) {
+		return;
+	}
+	atmo.enabled = !atmo.enabled;
+	wlr_log(WLR_INFO, "atmosphere: %s", atmo.enabled ? "on" : "off");
+	struct view *view;
+	wl_list_for_each(view, &server.views, link) {
+		view_update_scrolling_clip(view);
+	}
+	refresh_all();
+}
+
+void
+atmosphere_toggle_diagnostics(void)
+{
+	if (!atmo.initialized) {
+		return;
+	}
+	atmo.diagnostics = !atmo.diagnostics;
+	struct atmosphere_output *out;
+	wl_list_for_each(out, &atmo.outputs, link) {
+		update_diagnostics(out);
+	}
+}

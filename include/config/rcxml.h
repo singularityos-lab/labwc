@@ -131,6 +131,12 @@ struct rcxml {
 		int window_radius;
 	} blur;
 
+	struct atmosphere_config {
+		bool enabled;
+		double strength;
+		double rim_width;
+	} atmosphere;
+
 	struct shader_config {
 		char *liquid;
 	} shaders;

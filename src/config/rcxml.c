@@ -1460,6 +1460,12 @@ entry(xmlNode *node, char *nodename, char *content)
 		} else if (!strcasecmp(content, "none")) {
 			rc.hide_maximized_window_titlebar = true;
 		}
+	} else if (!strcasecmp(nodename, "atmosphere.theme")) {
+		set_bool(content, &rc.atmosphere.enabled);
+	} else if (!strcasecmp(nodename, "atmosphereStrength.theme")) {
+		set_double(content, &rc.atmosphere.strength);
+	} else if (!strcasecmp(nodename, "atmosphereRimWidth.theme")) {
+		set_double(content, &rc.atmosphere.rim_width);
 	} else if (!strcasecmp(nodename, "dropShadows.theme")) {
 		set_bool(content, &rc.shadows_enabled);
 	} else if (!strcasecmp(nodename, "dropShadowsOnTiled.theme")) {
@@ -1874,6 +1880,9 @@ rcxml_init(void)
 	rc.ssd_keep_border = true;
 	rc.corner_radius = 12;
 	rc.shadows_enabled = false;
+	rc.atmosphere.enabled = true;
+	rc.atmosphere.strength = 1.0;
+	rc.atmosphere.rim_width = 1.5;
 	rc.shadows_on_tiled = false;
 
 	/* blur: SceneFX defaults (see blur_data_get_default()) */

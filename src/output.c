@@ -7,6 +7,7 @@
  */
 
 #define _POSIX_C_SOURCE 200809L
+#include "atmosphere.h"
 #include "output.h"
 #include "magnifier.h"
 #include "singularity-splash.h"
@@ -333,6 +334,7 @@ handle_output_destroy(struct wl_listener *listener, void *data)
 {
 	struct output *output = wl_container_of(listener, output, destroy);
 	struct seat *seat = &server.seat;
+	atmosphere_output_destroy(output);
 	regions_evacuate_output(output);
 	regions_destroy(seat, &output->regions);
 	if (seat->overlay.active.output == output) {

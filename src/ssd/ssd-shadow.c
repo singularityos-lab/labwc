@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <scenefx/types/wlr_scene.h>
+#include "atmosphere.h"
 #include "buffer.h"
 #include "common/scene-helpers.h"
 #include "config/rcxml.h"
@@ -267,7 +268,7 @@ ssd_shadow_update(struct ssd *ssd)
 			wlr_log(WLR_INFO, "gap size < shadow_size, ignore rc.shadows_ontiled");
 		}
 	};
-	bool show_shadows = rc.shadows_enabled && !maximized
+	bool show_shadows = rc.shadows_enabled && !atmosphere_enabled() && !maximized
 		&& (!view_is_tiled(ssd->view) || tiled_shadows);
 	wlr_scene_node_set_enabled(&ssd->shadow.tree->node, show_shadows);
 	if (show_shadows) {

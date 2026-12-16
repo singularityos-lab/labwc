@@ -1,6 +1,8 @@
 labwc_sources = files(
   'a11y.c',
   'action.c',
+  'atmosphere.c',
+  'atmosphere-analyze.c',
   'background-effect.c',
   'custom-shaders.c',
   'buffer.c',

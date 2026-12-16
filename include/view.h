@@ -183,6 +183,7 @@ struct view {
 	 * is requested (created by background-effect.c).
 	 */
 	struct wlr_scene_tree *blur_tree;
+	struct atmosphere_view *atmosphere;
 	struct wlr_scene_buffer *close_gesture_snapshot;
 	float close_gesture_progress;
 	struct view_card *card;

@@ -6,6 +6,7 @@
  * Copyright (C) 2019 Drew DeVault and Sway developers
  */
 
+#include "atmosphere.h"
 #include "layers.h"
 #include "singularity-splash.h"
 #include <assert.h>
@@ -300,6 +301,13 @@ handle_surface_commit(struct wl_listener *listener, void *data)
 	}
 out:
 
+	if (layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND) {
+		atmosphere_background_commit(output, layer_surface->surface,
+			layer->scene_layer_surface->tree);
+	} else {
+		atmosphere_background_unmap(output, layer_surface->surface);
+	}
+
 	if (committed || layer->mapped != layer_surface->surface->mapped) {
 		layer->mapped = layer_surface->surface->mapped;
 		output_update_usable_area(output);
@@ -364,6 +372,10 @@ handle_unmap(struct wl_listener *listener, void *data)
 	struct lab_layer_surface *layer = wl_container_of(listener, layer, unmap);
 	struct wlr_layer_surface_v1 *layer_surface =
 		layer->scene_layer_surface->layer_surface;
+	if (layer_surface->output) {
+		atmosphere_background_unmap(layer_surface->output->data,
+			layer_surface->surface);
+	}
 
 	/*
 	 * If we send a configure event in unmap handler, the layer-shell

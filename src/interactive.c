@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <assert.h>
 #include <wlr/types/wlr_cursor.h>
+#include "atmosphere.h"
 #include "config/rcxml.h"
 #include "edges.h"
 #include "input/keyboard.h"
@@ -204,6 +205,7 @@ interactive_begin(struct view *view, enum input_mode mode, enum lab_edge edges)
 				: SINGULARITY_TILING_INTERACTION_RESIZE,
 			&view->pending, server.resize_edges);
 	}
+	atmosphere_view_update(view);
 }
 
 bool
@@ -401,4 +403,5 @@ interactive_cancel(struct view *view)
 
 	/* Restore keyboard/pointer focus */
 	seat_focus_override_end(&server.seat, /*restore_focus*/ true);
+	atmosphere_view_update(view);
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #define _POSIX_C_SOURCE 200809L
+#include "atmosphere.h"
 #include "config.h"
 #include <assert.h>
 #include <dirent.h>
@@ -153,6 +154,7 @@ reload_config_and_theme(void)
 	seat_reconfigure();
 	background_effect_reconfigure();
 	custom_shaders_reconfigure();
+	atmosphere_reconfigure();
 	a11y_reconfigure();
 	regions_reconfigure();
 	resize_indicator_reconfigure();
@@ -1112,6 +1114,7 @@ server_init(void)
 		EXT_BACKGROUND_EFFECT_MANAGER_V1_CAPABILITY_BLUR);
 	background_effect_reconfigure();
 	custom_shaders_reconfigure();
+	atmosphere_init();
 
 #if WLR_HAS_DRM_BACKEND
 	server.drm_lease_manager = wlr_drm_lease_v1_manager_create(
@@ -1197,6 +1200,7 @@ server_finish(void)
 	background_apps_finish();
 	tablet_state_remove();
 	custom_shaders_finish();
+	atmosphere_finish();
 #if HAVE_XWAYLAND
 	xwayland_server_finish();
 #endif

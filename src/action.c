@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #define _POSIX_C_SOURCE 200809L
+#include "atmosphere.h"
 #include "action.h"
 #include "protocols/singularity-brightness.h"
 #include <assert.h>
@@ -119,6 +120,8 @@ struct action_arg_list {
 	X(SNAP_TO_REGION, "SnapToRegion") \
 	X(UNSNAP, "UnSnap") \
 	X(TOGGLE_KEYBINDS, "ToggleKeybinds") \
+	X(TOGGLE_ATMOSPHERE, "ToggleAtmosphere") \
+	X(TOGGLE_ATMOSPHERE_DIAGNOSTICS, "ToggleAtmosphereDiagnostics") \
 	X(FOCUS_OUTPUT, "FocusOutput") \
 	X(MOVE_TO_OUTPUT, "MoveToOutput") \
 	X(FIT_TO_OUTPUT, "FitToOutput") \
@@ -1497,6 +1500,12 @@ run_action(struct view *view, struct action *action,
 		if (view) {
 			view_toggle_keybinds(view);
 		}
+		break;
+	case ACTION_TYPE_TOGGLE_ATMOSPHERE:
+		atmosphere_toggle();
+		break;
+	case ACTION_TYPE_TOGGLE_ATMOSPHERE_DIAGNOSTICS:
+		atmosphere_toggle_diagnostics();
 		break;
 	case ACTION_TYPE_FOCUS_OUTPUT: {
 		struct output *output = output_nearest_to_cursor();

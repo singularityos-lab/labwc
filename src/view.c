@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "atmosphere.h"
 #include "view.h"
 #include "view-animation.h"
 #include <assert.h>
@@ -466,6 +467,7 @@ view_set_activated(struct view *view, bool activated)
 {
 	assert(view);
 	ssd_set_active(view->ssd, activated);
+	atmosphere_view_set_active(view, activated);
 	if (view->impl->set_activated) {
 		view->impl->set_activated(view, activated);
 	}
@@ -502,6 +504,53 @@ view_set_output(struct view *view, struct output *output)
 	view_update_scrolling_clip(view);
 }
 
+struct geometry_corners {
+	struct wlr_surface *surface;
+	int radius;
+};
+
+static void
+round_main_buffer(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
+{
+	struct geometry_corners *corners = data;
+	struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buffer);
+	if (!scene_surface || scene_surface->surface != corners->surface) {
+		return;
+	}
+	wlr_scene_buffer_set_corner_radius(buffer, corners->radius);
+}
+
+/*
+ * With Atmosphere the compositor draws the window shadow, so the shadow a
+ * client paints around its own decorations is clipped away at the window
+ * geometry and the corners are rounded to the window radius.
+ */
+static void
+view_apply_geometry_clip(struct view *view)
+{
+	int radius = 0;
+	if (atmosphere_clips_view(view)) {
+		struct wlr_box clip = {
+			.x = 0,
+			.y = 0,
+			.width = view->current.width,
+			.height = view->current.height,
+		};
+		struct wlr_xdg_surface *xdg_surface = view->surface
+			? wlr_xdg_surface_try_from_wlr_surface(view->surface) : NULL;
+		if (xdg_surface) {
+			clip.x = xdg_surface->geometry.x;
+			clip.y = xdg_surface->geometry.y;
+		}
+		wlr_scene_subsurface_tree_set_clip(&view->content_tree->node, &clip);
+		radius = atmosphere_view_corner_radius(view);
+	} else {
+		wlr_scene_subsurface_tree_set_clip(&view->content_tree->node, NULL);
+	}
+	struct geometry_corners corners = { .surface = view->surface, .radius = radius };
+	wlr_scene_node_for_each_buffer(&view->content_tree->node, round_main_buffer, &corners);
+}
+
 void
 view_update_scrolling_clip(struct view *view)
 {
@@ -510,8 +559,7 @@ view_update_scrolling_clip(struct view *view)
 	}
 	if (!view->singularity_scrolling_tiled
 			|| !output_is_usable(view->output)) {
-		wlr_scene_subsurface_tree_set_clip(
-			&view->content_tree->node, NULL);
+		view_apply_geometry_clip(view);
 		wlr_scene_node_set_enabled(&view->content_tree->node,
 			!view->shaded);
 		ssd_set_visible(view->ssd, true);
@@ -613,6 +661,7 @@ view_moved(struct view *view)
 		resize_indicator_update(view);
 	}
 	singularity_tiling_view_changed(view);
+	atmosphere_view_update(view);
 }
 
 void
@@ -2593,6 +2642,7 @@ void
 view_destroy(struct view *view)
 {
 	assert(view);
+	atmosphere_view_destroy(view);
 	view_card_view_gone(view);
 	view_animation_cancel(view);
 	view_close_gesture_set_progress(view, 0.0f);
