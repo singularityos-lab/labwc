@@ -661,6 +661,18 @@ handle_new_popup(struct wl_listener *listener, void *data)
 		output->wlr_output, &output_box);
 
 	/*
+	 * A popup opened from the usable area stays inside it, so panels and
+	 * docks do not cover its items. Popups of the panels themselves are
+	 * anchored outside of it and keep the whole output.
+	 */
+	struct wlr_box anchor = wlr_popup->scheduled.rules.anchor_rect;
+	struct wlr_box usable = output_usable_area_in_layout_coords(output);
+	if (wlr_box_contains_point(&usable, lx + anchor.x + anchor.width / 2.0,
+			ly + anchor.y + anchor.height / 2.0)) {
+		output_box = usable;
+	}
+
+	/*
 	 * Output geometry expressed in the coordinate system of the toplevel
 	 * parent of popup. We store this struct the lab_layer_popup struct
 	 * to make it easier to unconstrain children when we move popups from
