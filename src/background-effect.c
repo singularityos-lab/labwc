@@ -407,6 +407,10 @@ blur_overlay_create(struct background_effect_surface *surface,
 	struct background_effect_surface_state *state = &surface->current;
 	int width = rect->x2 - rect->x1;
 	int height = rect->y2 - rect->y1;
+	/* A clipped surface has its node at the clip, not at its origin */
+	bool in_view = find_view_for_node(node);
+	int origin_x = in_view ? 0 : node->x;
+	int origin_y = in_view ? 0 : node->y;
 	struct wlr_scene_blur *blur =
 		wlr_scene_blur_create(node->parent, width, height);
 	if (!blur) {
@@ -414,7 +418,7 @@ blur_overlay_create(struct background_effect_surface *surface,
 		return;
 	}
 	wlr_scene_node_set_position(&blur->node,
-		node->x + rect->x1, node->y + rect->y1);
+		origin_x + rect->x1, origin_y + rect->y1);
 	wlr_scene_blur_set_strength(blur,
 		rc.blur.strength * state->strength_scale);
 	wlr_scene_blur_set_corner_radius(blur, state->corner_radius);
@@ -505,7 +509,11 @@ blur_nodes_update(struct background_effect_surface *surface)
 	if (view) {
 		tree = view_get_blur_tree(view);
 		int node_x, node_y, tree_x, tree_y;
-		node_absolute_position(node, &node_x, &node_y);
+		/*
+		 * The tree of the surface starts at its origin, also when
+		 * the window geometry clips it and moves the node itself.
+		 */
+		node_absolute_position(&node->parent->node, &node_x, &node_y);
 		node_absolute_position(&tree->node, &tree_x, &tree_y);
 		offset_x = node_x - tree_x;
 		offset_y = node_y - tree_y;
