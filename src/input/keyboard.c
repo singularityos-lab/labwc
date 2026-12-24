@@ -172,6 +172,10 @@ handle_modifiers(struct wl_listener *listener, void *data)
 		}
 	}
 
+	if (input_method_keyboard_lets_go_of_held_modifiers(keyboard)) {
+		return;
+	}
+
 	if (!input_method_keyboard_grab_forward_modifiers(keyboard)) {
 		/* Send modifiers to focused client */
 		wlr_seat_keyboard_notify_modifiers(seat->wlr_seat,
@@ -714,6 +718,10 @@ process_key(struct keyboard *keyboard, struct wlr_keyboard_key_event *event)
 	key_state_indicator_update(seat);
 
 	idle_manager_notify_activity(seat->wlr_seat);
+
+	if (input_method_keyboard_lets_go_of_held_key(keyboard, event)) {
+		return;
+	}
 
 	if (singularity_input_share_key(keyboard, event)) {
 		keyboard_cancel_keybind_repeat(keyboard);

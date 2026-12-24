@@ -84,6 +84,11 @@ bool input_method_keyboard_grab_forward_key(struct keyboard *keyboard,
  */
 bool input_method_keyboard_grab_forward_modifiers(struct keyboard *keyboard);
 
+bool input_method_keyboard_lets_go_of_held_key(struct keyboard *keyboard,
+	struct wlr_keyboard_key_event *event);
+
+bool input_method_keyboard_lets_go_of_held_modifiers(struct keyboard *keyboard);
+
 struct input_method_relay *input_method_relay_create(struct seat *seat);
 
 void input_method_relay_finish(struct input_method_relay *relay);

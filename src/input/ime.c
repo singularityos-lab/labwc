@@ -8,6 +8,7 @@
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <scenefx/types/wlr_scene.h>
+#include <wlr/types/wlr_keyboard_group.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_text_input_v3.h>
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
@@ -63,6 +64,45 @@ get_keyboard_grab(struct keyboard *keyboard)
 	}
 
 	return input_method->keyboard_grab;
+}
+
+static bool
+is_held_by_user(struct keyboard *keyboard, uint32_t keycode)
+{
+	struct wlr_keyboard *hardware =
+		&keyboard->base.seat->keyboard_group->keyboard;
+	for (size_t i = 0; i < hardware->num_keycodes; i++) {
+		if (hardware->keycodes[i] == keycode) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * An input method that ends its keyboard grab lets go of the keys which it
+ * had forwarded. The focus may have moved by then, for example to a window
+ * switcher that waits for the release of Alt, so a key which the user still
+ * holds stays pressed for the client. Its real release follows later.
+ */
+bool
+input_method_keyboard_lets_go_of_held_key(struct keyboard *keyboard,
+		struct wlr_keyboard_key_event *event)
+{
+	return event->state == WL_KEYBOARD_KEY_STATE_RELEASED
+		&& is_keyboard_emulated_by_input_method(keyboard->wlr_keyboard,
+			keyboard->base.seat->input_method_relay->input_method)
+		&& is_held_by_user(keyboard, event->keycode);
+}
+
+bool
+input_method_keyboard_lets_go_of_held_modifiers(struct keyboard *keyboard)
+{
+	struct seat *seat = keyboard->base.seat;
+	return !keyboard->wlr_keyboard->modifiers.depressed
+		&& seat->keyboard_group->keyboard.modifiers.depressed
+		&& is_keyboard_emulated_by_input_method(keyboard->wlr_keyboard,
+			seat->input_method_relay->input_method);
 }
 
 bool
