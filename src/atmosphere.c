@@ -29,6 +29,7 @@
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include "buffer.h"
+#include "common/macros.h"
 #include "common/mem.h"
 #include "common/scene-helpers.h"
 #include "config/rcxml.h"
@@ -62,6 +63,11 @@ struct atmosphere_view {
 	int measured_height;
 	int client_radius;
 	bool radius_known;
+	int measure_pass;
+	bool measure_armed;
+	bool body_known;
+	bool body_visible;
+	struct border body;
 	bool active;
 	double z;
 	double z_from;
@@ -332,6 +338,8 @@ view_state(struct view *view)
 	return state;
 }
 
+static bool measures_body(struct view *view);
+
 static bool
 view_shape(struct view *view, struct wlr_box *shape, int *radius)
 {
@@ -347,11 +355,17 @@ view_shape(struct view *view, struct wlr_box *shape, int *radius)
 		};
 		*radius = square ? 0 : rc.corner_radius;
 	} else {
+		struct atmosphere_view *state = view->atmosphere;
+		bool measured = state && state->measure && measures_body(view);
+		if (measured && (!state->body_known || !state->body_visible)) {
+			return false;
+		}
+		struct border inset = measured ? state->body : (struct border){0};
 		*shape = (struct wlr_box) {
-			.x = 0,
-			.y = 0,
-			.width = view->current.width,
-			.height = view->current.height,
+			.x = inset.left,
+			.y = inset.top,
+			.width = view->current.width - inset.left - inset.right,
+			.height = view->current.height - inset.top - inset.bottom,
 		};
 		*radius = atmosphere_view_corner_radius(view);
 	}
@@ -673,7 +687,7 @@ atmosphere_view_corner_radius(struct view *view)
 #define CORNER_PROBE 48
 
 static bool
-measure_client_radius(struct view *view, int *radius)
+measure_client_radius(struct view *view, struct border inset, int *radius)
 {
 	struct wlr_surface *surface = view->surface;
 	struct wlr_xdg_surface *xdg = xdg_surface_from_view(view);
@@ -686,6 +700,10 @@ measure_client_radius(struct view *view, int *radius)
 	}
 	int scale = surface->current.scale > 0 ? surface->current.scale : 1;
 	struct wlr_box geometry = xdg->geometry;
+	geometry.x += inset.left;
+	geometry.y += inset.top;
+	geometry.width -= inset.left + inset.right;
+	geometry.height -= inset.top + inset.bottom;
 	int size = CORNER_PROBE;
 	size = MIN(size, geometry.width * scale / 2);
 	size = MIN(size, geometry.height * scale / 2);
@@ -736,13 +754,174 @@ measure_client_radius(struct view *view, int *radius)
 	return false;
 }
 
+/*
+ * A window without decorations may leave a transparent margin around the
+ * card it paints, or paint nothing at all. The geometry covers the margin
+ * too, so the alpha along the middle of each side tells where the card
+ * starts. The threshold follows the alpha of the card, which is
+ * translucent when the client asks for a background effect.
+ */
+#define BODY_PROBE 96
+
+static bool
+measures_body(struct view *view)
+{
+	if (view->type != LAB_XDG_SHELL_VIEW || !view->surface) {
+		return false;
+	}
+	struct border margin = ssd_get_margin(view->ssd);
+	return !margin.top && !margin.left && !margin.right && !margin.bottom
+		&& !atmosphere_clips_view(view);
+}
+
+static int
+card_start(const uint8_t *alpha, int count)
+{
+	int peak = 0;
+	for (int i = 0; i < count; i++) {
+		peak = MAX(peak, alpha[i]);
+	}
+	if (peak < 26) {
+		return -1;
+	}
+	for (int i = 0; i < count; i++) {
+		if (alpha[i] * 2 >= peak) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static bool
+measure_body(struct view *view, struct border *body, bool *visible)
+{
+	struct wlr_surface *surface = view->surface;
+	*body = (struct border){0};
+	*visible = true;
+	if (surface->current.transform != WL_OUTPUT_TRANSFORM_NORMAL) {
+		return true;
+	}
+	struct wlr_texture *texture = wlr_surface_get_texture(surface);
+	if (!texture) {
+		return false;
+	}
+	uint32_t format = wlr_texture_preferred_read_format(texture);
+	if (format == DRM_FORMAT_XRGB8888 || format == DRM_FORMAT_XBGR8888) {
+		return true;
+	}
+	if (format != DRM_FORMAT_ARGB8888) {
+		format = DRM_FORMAT_ABGR8888;
+	}
+	if (surface->current.width < 1 || surface->current.height < 1) {
+		return false;
+	}
+	double scale_x = (double)texture->width / surface->current.width;
+	double scale_y = (double)texture->height / surface->current.height;
+	int across = MIN(BODY_PROBE, (int)texture->width / 2);
+	int down = MIN(BODY_PROBE, (int)texture->height / 2);
+	if (across < 1 || down < 1) {
+		return true;
+	}
+	int middle_x = texture->width / 2;
+	int middle_y = texture->height / 2;
+	const struct wlr_box strips[4] = {
+		{ 0, middle_y, across, 1 },
+		{ (int)texture->width - across, middle_y, across, 1 },
+		{ middle_x, 0, 1, down },
+		{ middle_x, (int)texture->height - down, 1, down },
+	};
+	int starts[4];
+	for (int side = 0; side < 4; side++) {
+		uint8_t pixels[BODY_PROBE * 4];
+		uint8_t alpha[BODY_PROBE];
+		int count = side < 2 ? across : down;
+		bool read = wlr_texture_read_pixels(texture,
+			&(struct wlr_texture_read_pixels_options) {
+				.data = pixels,
+				.format = format,
+				.stride = strips[side].width * 4,
+				.src_box = strips[side],
+			});
+		if (!read) {
+			return true;
+		}
+		for (int i = 0; i < count; i++) {
+			int from = side % 2 ? count - 1 - i : i;
+			alpha[i] = pixels[from * 4 + 3];
+		}
+		starts[side] = card_start(alpha, count);
+	}
+	if (starts[0] < 0 || starts[1] < 0 || starts[2] < 0 || starts[3] < 0) {
+		*visible = !wl_list_empty(&surface->current.subsurfaces_above)
+			|| !wl_list_empty(&surface->current.subsurfaces_below);
+		return true;
+	}
+	body->left = (int)lround(starts[0] / scale_x);
+	body->right = (int)lround(starts[1] / scale_x);
+	body->top = (int)lround(starts[2] / scale_y);
+	body->bottom = (int)lround(starts[3] / scale_y);
+	return true;
+}
+
+/* A card may still be sliding in at the first look, so look again. */
+static const int measure_delays[] = { 60, 400, 900 };
+
+static void
+measure_next(struct atmosphere_view *state)
+{
+	if (state->measure_pass + 1 >= (int)ARRAY_SIZE(measure_delays)) {
+		return;
+	}
+	state->measure_pass++;
+	state->measure_armed = true;
+	wl_event_source_timer_update(state->measure, measure_delays[state->measure_pass]);
+}
+
+static int
+handle_body(struct atmosphere_view *state)
+{
+	struct view *view = state->view;
+	struct border body;
+	bool visible;
+	if (!measure_body(view, &body, &visible)) {
+		measure_next(state);
+		return 0;
+	}
+	int radius = 0;
+	bool inset = body.left || body.top || body.right || body.bottom;
+	bool rounded = visible && inset && measure_client_radius(view, body, &radius);
+	bool changed = !state->body_known || state->body_visible != visible
+		|| memcmp(&state->body, &body, sizeof(body))
+		|| state->radius_known != rounded || state->client_radius != radius;
+	state->body = body;
+	state->body_visible = visible;
+	state->body_known = true;
+	state->radius_known = rounded;
+	state->client_radius = radius;
+	if (changed) {
+		wlr_log(WLR_INFO, "atmosphere: %s body inset %d %d %d %d radius %d%s",
+			view->app_id ? view->app_id : "window", body.left, body.top,
+			body.right, body.bottom, radius, visible ? "" : " transparent");
+		apply_view(state);
+	}
+	measure_next(state);
+	return 0;
+}
+
 static int
 handle_measure(void *data)
 {
 	struct atmosphere_view *state = data;
 	struct view *view = state->view;
 	int radius;
-	if (!view->mapped || !measure_client_radius(view, &radius)) {
+	state->measure_armed = false;
+	if (!view->mapped) {
+		return 0;
+	}
+	if (measures_body(view)) {
+		return handle_body(state);
+	}
+	if (!measure_client_radius(view, (struct border){0}, &radius)) {
 		return 0;
 	}
 	bool changed = !state->radius_known || state->client_radius != radius;
@@ -760,7 +939,8 @@ handle_measure(void *data)
 void
 atmosphere_view_commit(struct view *view)
 {
-	if (!atmo.initialized || !atmosphere_clips_view(view)) {
+	bool body = atmo.initialized && atmo.enabled && !view->fullscreen && measures_body(view);
+	if (!atmo.initialized || (!body && !atmosphere_clips_view(view))) {
 		return;
 	}
 	struct atmosphere_view *state = view_state(view);
@@ -768,17 +948,25 @@ atmosphere_view_commit(struct view *view)
 		return;
 	}
 	struct wlr_box geometry = xdg_surface_from_view(view)->geometry;
-	if (state->radius_known && geometry.width == state->measured_width
-			&& geometry.height == state->measured_height) {
+	if (body) {
+		geometry.width = view->surface->current.width;
+		geometry.height = view->surface->current.height;
+	}
+	bool same = geometry.width == state->measured_width
+		&& geometry.height == state->measured_height;
+	bool settled = body ? state->body_known || state->measure_armed : state->radius_known;
+	if (same && settled) {
 		return;
 	}
 	state->measured_width = geometry.width;
 	state->measured_height = geometry.height;
+	state->measure_pass = 0;
 	if (!state->measure) {
 		state->measure = wl_event_loop_add_timer(server.wl_event_loop,
 			handle_measure, state);
 	}
-	wl_event_source_timer_update(state->measure, 60);
+	state->measure_armed = true;
+	wl_event_source_timer_update(state->measure, measure_delays[0]);
 }
 
 /* Analysis: readback on the main thread, the rest on a worker */
