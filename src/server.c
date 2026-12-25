@@ -179,18 +179,29 @@ handle_sighup(int signal, void *data)
 	return 0;
 }
 
-static struct wl_event_source *session_rc_timer;
+static struct wl_event_source *rc_watch_timer;
 static const char *session_rc_name;
+static const char *access_rc_name;
 
 static int
-handle_session_rc_timer(void *data)
+handle_rc_watch_timer(void *data)
 {
 	handle_sighup(SIGHUP, NULL);
 	return 0;
 }
 
+static bool
+watched_rc(const char *name)
+{
+	if (session_rc_name && (!strcmp(name, session_rc_name)
+			|| !strcmp(name, "menu.xml"))) {
+		return true;
+	}
+	return access_rc_name && !strcmp(name, access_rc_name);
+}
+
 static int
-handle_session_rc_event(int fd, uint32_t mask, void *data)
+handle_rc_watch_event(int fd, uint32_t mask, void *data)
 {
 	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
 	bool hit = false;
@@ -198,50 +209,57 @@ handle_session_rc_event(int fd, uint32_t mask, void *data)
 	while ((len = read(fd, buf, sizeof(buf))) > 0) {
 		for (char *p = buf; p < buf + len;) {
 			struct inotify_event *event = (struct inotify_event *)p;
-			if (event->len && (!strcmp(event->name, session_rc_name)
-					|| !strcmp(event->name, "menu.xml"))) {
+			if (event->len && watched_rc(event->name)) {
 				hit = true;
 			}
 			p += sizeof(*event) + event->len;
 		}
 	}
 	if (hit) {
-		wl_event_source_timer_update(session_rc_timer, 150);
+		wl_event_source_timer_update(rc_watch_timer, 150);
 	}
 	return 0;
 }
 
-static void
-session_rc_watch_init(void)
+/* Watches the directory of the file and returns the name of the file in it. */
+static const char *
+watch_rc(int fd, const char *path)
 {
-	const char *path = getenv("LABWC_SESSION_RC");
 	if (!path || !*path) {
-		return;
+		return NULL;
 	}
 	const char *slash = strrchr(path, '/');
 	if (!slash || slash == path || !slash[1]) {
-		return;
+		return NULL;
 	}
 	char *dir = xstrdup(path);
 	dir[slash - path] = '\0';
-	int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-	if (fd < 0) {
-		free(dir);
-		return;
-	}
-	if (inotify_add_watch(fd, dir, IN_CLOSE_WRITE | IN_MOVED_TO
-			| IN_MOVED_FROM | IN_DELETE) < 0) {
+	int watch = inotify_add_watch(fd, dir, IN_CLOSE_WRITE | IN_MOVED_TO
+		| IN_MOVED_FROM | IN_DELETE);
+	if (watch < 0) {
 		wlr_log_errno(WLR_ERROR, "cannot watch %s", dir);
-		close(fd);
-		free(dir);
-		return;
 	}
 	free(dir);
-	session_rc_name = slash + 1;
-	session_rc_timer = wl_event_loop_add_timer(server.wl_event_loop,
-		handle_session_rc_timer, NULL);
+	return watch < 0 ? NULL : slash + 1;
+}
+
+static void
+rc_watch_init(void)
+{
+	int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	if (fd < 0) {
+		return;
+	}
+	session_rc_name = watch_rc(fd, getenv("LABWC_SESSION_RC"));
+	access_rc_name = watch_rc(fd, getenv("LABWC_ACCESS_RC"));
+	if (!session_rc_name && !access_rc_name) {
+		close(fd);
+		return;
+	}
+	rc_watch_timer = wl_event_loop_add_timer(server.wl_event_loop,
+		handle_rc_watch_timer, NULL);
 	wl_event_loop_add_fd(server.wl_event_loop, fd, WL_EVENT_READABLE,
-		handle_session_rc_event, NULL);
+		handle_rc_watch_event, NULL);
 }
 
 static int
@@ -786,7 +804,7 @@ server_init(void)
 		server.wl_event_loop, SIGCHLD, handle_sigchld, NULL);
 	server.sigusr1_source = wl_event_loop_add_signal(
 		server.wl_event_loop, SIGUSR1, handle_sigusr1, NULL);
-	session_rc_watch_init();
+	rc_watch_init();
 
 	/*
 	 * Prevent wayland clients that request the X11 clipboard but closing

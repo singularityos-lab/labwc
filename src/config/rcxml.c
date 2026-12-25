@@ -2550,6 +2550,22 @@ rcxml_read(const char *filename)
 		}
 	};
 	paths_destroy(&paths);
+
+	/* The accessibility options chosen on the login screen */
+	const char *access = filename ? NULL : getenv("LABWC_ACCESS_RC");
+	if (access && *access) {
+		struct buf ab = buf_from_file(access);
+		if (ab.len) {
+			nag_log(WLR_INFO, "read accessibility options %s", access);
+			parsing_file = access;
+			action_untrusted = true;
+			rcxml_parse_xml(&ab);
+			action_untrusted = false;
+			parsing_file = NULL;
+		}
+		buf_reset(&ab);
+	}
+
 	post_processing();
 	validate();
 }
