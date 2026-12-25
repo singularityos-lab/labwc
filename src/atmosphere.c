@@ -50,6 +50,11 @@
 #define Z_DRAG 6.0
 #define Z_SETTLED 3.0
 
+/* How far a shadow leans away from its light, over the true projection */
+#define SHADOW_THROW 1.8
+/* How much of the light colour the rim keeps: a reflection is mostly white */
+#define RIM_TINT 0.35
+
 struct atmosphere_view {
 	struct view *view;
 	struct wlr_scene_tree *tree;
@@ -411,9 +416,49 @@ place_shadow(struct wlr_scene_shadow *shadow, const struct wlr_box *shape, int r
 }
 
 /*
- * The wall behind the window catches the wallpaper light: a soft halo
- * in the light colour, pushed toward the source and stronger the closer
- * the window sits to it. It stays outside the window shape.
+ * How much of the halo around frame falls on the wallpaper, from one when no
+ * other window lies below it to zero. A halo over another window would read
+ * as a pale shadow, so it fades out well before it is fully covered.
+ */
+static double
+wallpaper_behind(struct view *view, const struct wlr_box *frame, double reach)
+{
+	struct wlr_box halo = {
+		.x = frame->x - (int)reach,
+		.y = frame->y - (int)reach,
+		.width = frame->width + 2 * (int)reach,
+		.height = frame->height + 2 * (int)reach,
+	};
+	double ring = (double)halo.width * halo.height
+		- (double)frame->width * frame->height;
+	double covered = 0.0;
+	bool below = false;
+	struct view *other;
+	wl_list_for_each(other, &server.views, link) {
+		if (other == view) {
+			below = true;
+			continue;
+		}
+		if (!below || !other->mapped || other->minimized
+				|| other->workspace != view->workspace) {
+			continue;
+		}
+		struct wlr_box part, hidden;
+		if (!wlr_box_intersection(&part, &halo, &other->current)) {
+			continue;
+		}
+		covered += (double)part.width * part.height;
+		if (wlr_box_intersection(&hidden, frame, &other->current)) {
+			covered -= (double)hidden.width * hidden.height;
+		}
+	}
+	return ring > 0.0 ? fmax(1.0 - 4.0 * covered / ring, 0.0) : 0.0;
+}
+
+/*
+ * The wallpaper behind the window catches its light: a soft halo in the
+ * light colour, pushed toward the source and stronger the closer the window
+ * sits to it. It stays outside the window shape.
  */
 static void
 place_glow(struct wlr_scene_shadow *glow, const struct wlr_box *shape, int radius,
@@ -487,6 +532,7 @@ apply_view(struct atmosphere_view *state)
 
 	struct wlr_scene_atmosphere_light rim_lights[WLR_SCENE_ATMOSPHERE_LIGHTS];
 	int rim_count = 0;
+	double wallpaper = 0.0;
 	for (int i = 0; i < DIRECTIONAL; i++) {
 		if (i >= count) {
 			wlr_scene_node_set_enabled(&state->directional[i]->node, false);
@@ -498,22 +544,26 @@ apply_view(struct atmosphere_view *state)
 			view->current.x + shape.x, view->current.y + shape.y,
 			shape.width, shape.height,
 		};
-		place_glow(state->glow[i], &shape, radius, &frame, light, z, strength);
+		if (i == 0) {
+			wallpaper = wallpaper_behind(view, &frame, 10.0 + 1.2 * z);
+		}
+		place_glow(state->glow[i], &shape, radius, &frame, light, z,
+			strength * wallpaper);
 		double lx = light->x - cx;
 		double ly = light->y - cy;
 		double lz = fmax(light->height - z, 1.0);
-		double offset_x = -lx / lz * z;
-		double offset_y = -ly / lz * z;
+		double offset_x = -lx / lz * z * SHADOW_THROW;
+		double offset_y = -ly / lz * z * SHADOW_THROW;
 		double length = hypot(offset_x, offset_y);
-		double limit = 0.8 * z;
+		double limit = 1.1 * z;
 		if (length > limit) {
 			offset_x *= limit / length;
 			offset_y *= limit / length;
 		}
-		double sigma = fmin(fmax(4.0 + z * (0.45 + 2.0 * light->radius), 4.0), 72.0);
+		double sigma = fmin(fmax(4.0 + z * (0.45 + 1.2 * light->radius), 4.0), 40.0);
 		double share = light->weight * (0.35 + 0.65 * light->confidence);
 		place_shadow(state->directional[i], &shape, radius, offset_x, offset_y,
-			sigma, strength * 0.40 * share);
+			sigma, strength * 0.55 * share);
 
 		if (rim_count < WLR_SCENE_ATMOSPHERE_LIGHTS) {
 			struct wlr_scene_atmosphere_light *rim = &rim_lights[rim_count++];
@@ -521,8 +571,12 @@ apply_view(struct atmosphere_view *state)
 			rim->y = light->y;
 			rim->z = lz;
 			rim->radius = light->spread;
+			float peak = fmaxf(light->color[0],
+				fmaxf(light->color[1], light->color[2]));
 			for (int c = 0; c < 3; c++) {
-				rim->color[c] = light->color[c] * share * 1.2 * strength;
+				double tint = light->color[c] / fmaxf(peak, 1e-4f);
+				rim->color[c] = (1.0 - RIM_TINT + RIM_TINT * tint)
+					* share * strength;
 			}
 		}
 	}
@@ -577,6 +631,20 @@ refresh_all(void)
 	}
 }
 
+/* The windows whose halo may now fall on view, or no longer does */
+static void
+refresh_neighbours(struct view *view)
+{
+	struct atmosphere_view *state;
+	wl_list_for_each(state, &atmo.views, link) {
+		if (state->view != view && state->view->mapped
+				&& state->view->output == view->output
+				&& state->view->workspace == view->workspace) {
+			apply_view(state);
+		}
+	}
+}
+
 void
 atmosphere_view_update(struct view *view)
 {
@@ -600,6 +668,7 @@ atmosphere_view_update(struct view *view)
 		}
 	}
 	apply_view(state);
+	refresh_neighbours(view);
 }
 
 void
@@ -625,6 +694,7 @@ atmosphere_view_set_active(struct view *view, bool active)
 		}
 	}
 	apply_view(state);
+	refresh_neighbours(view);
 }
 
 void

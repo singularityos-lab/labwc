@@ -360,7 +360,7 @@
  	return false;
 --- /dev/null
 +++ b/render/fx_renderer/shaders/atmosphere_rim.frag
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,59 @@
 +#ifdef GL_FRAGMENT_PRECISION_HIGH
 +precision highp float;
 +#else
@@ -412,9 +412,11 @@
 +		float spread = max(light_pos[i].w, 1.0);
 +		float planar = length(toward.xy);
 +		float weight = exp(-(planar * planar) / (2.0 * spread * spread));
-+		light += light_color[i] * weight * max(dot(normal, normalize(toward)), 0.0);
++		float facing = max(dot(normal, normalize(toward)), 0.0);
++		float glint = pow(max(dot(edge, normalize(toward.xy + vec2(0.001))), 0.0), 5.0);
++		light += light_color[i] * weight * (0.20 * facing + 1.10 * glint);
 +	}
-+	light = clamp(light, 0.0, 0.75);
++	light = clamp(light, 0.0, 0.9);
 +
 +	gl_FragColor = vec4(light * band, 0.0);
 +}
