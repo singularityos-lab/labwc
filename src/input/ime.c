@@ -84,25 +84,38 @@ is_held_by_user(struct keyboard *keyboard, uint32_t keycode)
  * had forwarded. The focus may have moved by then, for example to a window
  * switcher that waits for the release of Alt, so a key which the user still
  * holds stays pressed for the client. Its real release follows later.
+ *
+ * While the grab lasts the input method owns the keys. It may tap a key which
+ * the user still holds, to keep it from repeating, and that release has to
+ * reach the client because no other one follows.
  */
+static bool
+is_grab_ended(struct keyboard *keyboard)
+{
+	struct wlr_input_method_v2 *input_method =
+		keyboard->base.seat->input_method_relay->input_method;
+	return is_keyboard_emulated_by_input_method(keyboard->wlr_keyboard,
+			input_method)
+		&& !input_method->keyboard_grab;
+}
+
 bool
 input_method_keyboard_lets_go_of_held_key(struct keyboard *keyboard,
 		struct wlr_keyboard_key_event *event)
 {
 	return event->state == WL_KEYBOARD_KEY_STATE_RELEASED
-		&& is_keyboard_emulated_by_input_method(keyboard->wlr_keyboard,
-			keyboard->base.seat->input_method_relay->input_method)
+		&& is_grab_ended(keyboard)
 		&& is_held_by_user(keyboard, event->keycode);
 }
 
 bool
 input_method_keyboard_lets_go_of_held_modifiers(struct keyboard *keyboard)
 {
-	struct seat *seat = keyboard->base.seat;
+	struct wlr_keyboard *hardware =
+		&keyboard->base.seat->keyboard_group->keyboard;
 	return !keyboard->wlr_keyboard->modifiers.depressed
-		&& seat->keyboard_group->keyboard.modifiers.depressed
-		&& is_keyboard_emulated_by_input_method(keyboard->wlr_keyboard,
-			seat->input_method_relay->input_method);
+		&& hardware->modifiers.depressed
+		&& is_grab_ended(keyboard);
 }
 
 bool
