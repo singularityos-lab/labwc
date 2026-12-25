@@ -504,9 +504,18 @@ skip_render_only_gpus(void)
 static bool
 client_is_primary_shell(const struct wl_client *client)
 {
+	/*
+	 * A compositor started by the login screen has no primary client: the
+	 * desktop attaches to it later, as another user whose processes cannot
+	 * be told apart from here. Its unconfined clients are trusted, as they
+	 * are for screen capture.
+	 */
+	if (server.primary_client_pid <= 0) {
+		return true;
+	}
 	pid_t pid = -1;
 	wl_client_get_credentials(client, &pid, NULL, NULL);
-	if (pid <= 0 || server.primary_client_pid <= 0) {
+	if (pid <= 0) {
 		return false;
 	}
 	if (pid == server.primary_client_pid) {
