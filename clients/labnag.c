@@ -1617,7 +1617,7 @@ nag_parse_options(int argc, char **argv, struct nag *nag,
 	};
 
 	const char *usage =
-		"Usage: labnag [options...]\n"
+		"Usage: sinty-compositor-nag [options...]\n"
 		"\n"
 		"  -B, --button <text> [<action>]  Create a button with text\n"
 		"  -Z, --button-dismiss <text> [<action>]\n"
@@ -1763,7 +1763,7 @@ nag_parse_options(int argc, char **argv, struct nag *nag,
 			nag->details.use_exclusive_zone = true;
 			break;
 		case 'v': /* Version */
-			printf("labnag " LABWC_VERSION "\n");
+			printf("sinty-compositor-nag " LABWC_VERSION "\n");
 			return LAB_EXIT_FAILURE;
 		case TO_COLOR_BACKGROUND: /* Background color */
 			if (!parse_color(optarg, &conf->background)) {

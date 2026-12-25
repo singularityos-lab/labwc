@@ -39,7 +39,7 @@ if get_option('labnag').allowed()
   endif
 
   executable(
-    'labnag',
+    meson.project_name() + '-nag',
     nag_sources,
     dependencies: [
       cairo,

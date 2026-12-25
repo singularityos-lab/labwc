@@ -77,7 +77,7 @@ static void
 print_version(void)
 {
 	#define FEATURE_ENABLED(feature) (HAVE_##feature ? "+" : "-")
-	printf("labwc %s (%sxwayland %snls %srsvg %slibsfdo) wlroots-%d.%d.%d\n",
+	printf("sinty-compositor %s (%sxwayland %snls %srsvg %slibsfdo) wlroots-%d.%d.%d\n",
 		LABWC_VERSION,
 		FEATURE_ENABLED(XWAYLAND),
 		FEATURE_ENABLED(NLS),
@@ -324,7 +324,7 @@ main(int argc, char *argv[])
 	increase_nofile_limit();
 
 	if (string_null_or_empty(server.title_fmt)) {
-		server.title_fmt = "labwc - %o";
+		server.title_fmt = "sinty-compositor - %o";
 	}
 
 	frame_stats_init();

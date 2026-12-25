@@ -2240,7 +2240,7 @@ post_processing(void)
 
 	if (!rc.prompt_command) {
 		rc.prompt_command =
-			xstrdup("labnag "
+			xstrdup("sinty-compositor-nag "
 				"--message '%m' "
 				"--button-dismiss '%n' "
 				"--button-dismiss '%y' "
@@ -2258,7 +2258,7 @@ post_processing(void)
 	}
 	if (!rc.error_command) {
 		rc.error_command =
-			xstrdup("labnag "
+			xstrdup("sinty-compositor-nag "
 				"--message 'Config errors detected' "
 				"--button-dismiss 'Close' "
 				"--layer overlay "
@@ -2266,7 +2266,7 @@ post_processing(void)
 				"--detailed-message");
 	}
 	if (!rc.fallback_app_icon_name) {
-		rc.fallback_app_icon_name = xstrdup("labwc");
+		rc.fallback_app_icon_name = xstrdup("sinty-compositor");
 	}
 
 	if (!rc.icon_theme_name && rc.theme_name) {
