@@ -54,6 +54,8 @@ struct output {
 	const char *icc_error;
 
 	float software_brightness;
+	bool gamma_refused;
+	struct wlr_scene_buffer *brightness_veil;
 
 	uint32_t pacing_rate;
 	struct wl_resource *pacing_owner;

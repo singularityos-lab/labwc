@@ -3,6 +3,7 @@
 #include "common/scene-helpers.h"
 #include <assert.h>
 #include <wlr/backend/session.h>
+#include <wlr/render/color.h>
 #include <wlr/render/pixman.h>
 #include <wlr/types/wlr_output.h>
 #include <scenefx/types/wlr_scene.h>
@@ -13,6 +14,7 @@
 #include "common/mem.h"
 #include "magnifier.h"
 #include "output.h"
+#include "protocols/singularity-brightness.h"
 
 struct wlr_surface *
 lab_wlr_surface_from_node(struct wlr_scene_node *node)
@@ -189,6 +191,19 @@ lab_wlr_scene_output_commit(struct wlr_scene_output *scene_output,
 	if (!committed && state->tearing_page_flip) {
 		state->tearing_page_flip = false;
 		committed = wlr_output_commit_state(wlr_output, state);
+	}
+	/*
+	 * A backend without a gamma table passes the test and refuses the
+	 * commit. The table has to leave the state, or every later frame fails.
+	 */
+	if (!committed && (state->committed & WLR_OUTPUT_STATE_COLOR_TRANSFORM)) {
+		wlr_color_transform_unref(state->color_transform);
+		state->color_transform = NULL;
+		state->committed &= ~WLR_OUTPUT_STATE_COLOR_TRANSFORM;
+		committed = wlr_output_commit_state(wlr_output, state);
+		if (committed) {
+			singularity_brightness_gamma_refused(output);
+		}
 	}
 	if (committed) {
 		if (state == &output->pending) {

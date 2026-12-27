@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "protocols/singularity-brightness.h"
 #include <inttypes.h>
+#include <cairo.h>
 #include <glob.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,8 +10,10 @@
 #include <wlr/render/color.h>
 #include <wlr/types/wlr_gamma_control_v1.h>
 #include <wlr/types/wlr_output.h>
+#include <wlr/types/wlr_output_layout.h>
 #include <scenefx/types/wlr_scene.h>
 #include <wlr/util/log.h>
+#include "buffer.h"
 #include "labwc.h"
 #include "output.h"
 #include "singularity-brightness-unstable-v1-protocol.h"
@@ -97,10 +100,94 @@ clamp_level(uint32_t level)
 	return level / 1000.0f;
 }
 
+static bool
+veil_rejects_input(struct wlr_scene_buffer *buffer, double *sx, double *sy)
+{
+	return false;
+}
+
+static void
+drop_veil(struct output *output)
+{
+	if (output->brightness_veil) {
+		wlr_scene_node_destroy(&output->brightness_veil->node);
+		output->brightness_veil = NULL;
+	}
+}
+
+/*
+ * A black layer of opacity (1 - factor) over the encoded pixels gives the
+ * same picture as a gamma table scaled by the factor.
+ */
+static void
+update_veil(struct output *output)
+{
+	float factor = output->software_brightness;
+	if (!output->gamma_refused || factor >= 0.999f) {
+		drop_veil(output);
+		return;
+	}
+	if (!output->brightness_veil) {
+		struct lab_data_buffer *pixel = buffer_create_cairo(1, 1, 1);
+		if (!pixel) {
+			return;
+		}
+		cairo_t *cairo = cairo_create(pixel->surface);
+		cairo_set_source_rgb(cairo, 0, 0, 0);
+		cairo_paint(cairo);
+		cairo_destroy(cairo);
+		cairo_surface_flush(pixel->surface);
+		output->brightness_veil =
+			wlr_scene_buffer_create(&server.scene->tree, &pixel->base);
+		wlr_buffer_drop(&pixel->base);
+		if (!output->brightness_veil) {
+			return;
+		}
+		output->brightness_veil->point_accepts_input = veil_rejects_input;
+	}
+	struct wlr_box box;
+	wlr_output_layout_get_box(server.output_layout, output->wlr_output, &box);
+	wlr_scene_node_set_position(&output->brightness_veil->node, box.x, box.y);
+	wlr_scene_buffer_set_dest_size(output->brightness_veil, box.width, box.height);
+	wlr_scene_buffer_set_opacity(output->brightness_veil, 1.0f - factor);
+	wlr_scene_node_raise_to_top(&output->brightness_veil->node);
+}
+
+void
+singularity_brightness_gamma_refused(struct output *output)
+{
+	if (output->gamma_refused || !output->scene_output) {
+		return;
+	}
+	output->gamma_refused = true;
+	wlr_log(WLR_INFO, "%s has no gamma table, dimming it in the scene",
+		output->wlr_output->name);
+	struct wlr_scene_output *scene_output = output->scene_output;
+	if (scene_output->WLR_PRIVATE.gamma_lut) {
+		wlr_gamma_control_v1_send_failed_and_destroy(
+			scene_output->WLR_PRIVATE.gamma_lut);
+		scene_output->WLR_PRIVATE.gamma_lut = NULL;
+	}
+	wlr_color_transform_unref(scene_output->WLR_PRIVATE.gamma_lut_color_transform);
+	scene_output->WLR_PRIVATE.gamma_lut_color_transform = NULL;
+	scene_output->WLR_PRIVATE.gamma_lut_changed = false;
+	update_veil(output);
+}
+
+void
+singularity_brightness_output_gone(struct output *output)
+{
+	drop_veil(output);
+}
+
 void
 singularity_brightness_apply(struct output *output)
 {
 	if (!output || !output->scene_output) {
+		return;
+	}
+	if (output->gamma_refused) {
+		update_veil(output);
 		return;
 	}
 	struct wlr_scene_output *scene_output = output->scene_output;

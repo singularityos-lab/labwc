@@ -386,6 +386,7 @@ handle_output_destroy(struct wl_listener *listener, void *data)
 		}
 	}
 
+	singularity_brightness_output_gone(output);
 	wlr_output_state_finish(&output->pending);
 
 	/*
@@ -967,6 +968,13 @@ output_update_for_layout_change(void)
 	 * have to be rebuilt - see blur_region_compensate().
 	 */
 	background_effect_refresh();
+
+	struct output *output;
+	wl_list_for_each(output, &server.outputs, link) {
+		if (output->gamma_refused) {
+			singularity_brightness_apply(output);
+		}
+	}
 
 	/*
 	 * "Move" each wlr_output_cursor (in per-output coordinates) to
