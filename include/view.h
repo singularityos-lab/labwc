@@ -578,6 +578,14 @@ bool view_compute_position_by_policy(struct view *view, struct wlr_box *geom,
 	bool allow_cursor, enum lab_placement_policy policy);
 
 /**
+ * view_place_waiting() - place the views that were mapped with no usable output
+ *
+ * A view that is mapped while every screen is off or disconnected has nowhere
+ * to go. Call this once a screen is usable again.
+ */
+void view_place_waiting(void);
+
+/**
  * view_place_by_policy - apply placement strategy to view
  * @view: view to be placed
  * @allow_cursor: set to false to ignore center-on-cursor policy

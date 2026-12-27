@@ -960,6 +960,7 @@ static void
 output_update_for_layout_change(void)
 {
 	output_update_all_usable_areas(/*layout_changed*/ true);
+	view_place_waiting();
 	session_lock_update_for_layout_change();
 
 	/*
@@ -1510,6 +1511,7 @@ handle_output_power_manager_set_mode(struct wl_listener *listener, void *data)
 		 * isn't invisible on the newly enabled output.
 		 */
 		cursor_update_image(&server.seat);
+		view_place_waiting();
 		break;
 	}
 }

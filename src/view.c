@@ -1937,6 +1937,30 @@ view_adjust_for_layout_change(struct view *view)
 }
 
 void
+view_place_waiting(void)
+{
+	struct view *view;
+	for_each_view(view, &server.views, LAB_VIEW_CRITERIA_NONE) {
+		if (!view->mapped || !wlr_box_empty(&view->last_placement.layout_geo)) {
+			continue;
+		}
+		view_discover_output(view, NULL);
+		if (!output_is_usable(view->output)) {
+			continue;
+		}
+		workspaces_view_output_changed(view);
+		if (view_is_floating(view)) {
+			view_place_by_policy(view, /* allow_cursor */ false,
+				rc.placement_policy);
+		} else {
+			view_apply_special_geometry(view);
+		}
+		view_save_last_placement(view);
+		view_update_outputs(view);
+	}
+}
+
+void
 view_evacuate_region(struct view *view)
 {
 	assert(view);
