@@ -154,9 +154,7 @@ lab_wlr_scene_output_commit(struct wlr_scene_output *scene_output,
 	}
 
 	int64_t frame_start = frame_stats_enabled() ? frame_stats_now() : 0;
-	struct wlr_scene_output_state_options options = {
-		.color_transform = output_color_transform(output),
-	};
+	struct wlr_scene_output_state_options options = {0};
 	if (!wlr_scene_output_build_state(scene_output, state, &options)) {
 		wlr_log(WLR_ERROR, "Failed to build output state for %s",
 			wlr_output->name);
@@ -175,12 +173,25 @@ lab_wlr_scene_output_commit(struct wlr_scene_output *scene_output,
 		magnifier_draw(output, state->buffer, &additional_damage);
 	}
 
-	if (state->buffer && color_filter_active()) {
-		color_filter_draw(state->buffer);
-		additional_damage = (struct wlr_box){
-			.width = state->buffer->width,
-			.height = state->buffer->height,
-		};
+	/*
+	 * Without the magnifier the pixels outside of the part just drawn went
+	 * through the filter in an earlier frame. The magnifier copies such
+	 * pixels around, so with it every frame starts from scratch.
+	 */
+	if (state->buffer && magnifier_is_enabled()) {
+		pixman_region32_t whole;
+		pixman_region32_init_rect(&whole, 0, 0,
+			state->buffer->width, state->buffer->height);
+		if (color_filter_draw(output, state, &whole)) {
+			additional_damage = (struct wlr_box){
+				.width = state->buffer->width,
+				.height = state->buffer->height,
+			};
+		}
+		pixman_region32_fini(&whole);
+	} else if (state->buffer) {
+		color_filter_draw(output, state,
+			&scene_output->WLR_PRIVATE.rendered_damage);
 	}
 
 	bool committed = wlr_output_commit_state(wlr_output, state);

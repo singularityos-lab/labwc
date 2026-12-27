@@ -1,0 +1,28 @@
+--- a/include/scenefx/render/fx_renderer/fx_renderer.h
++++ b/include/scenefx/render/fx_renderer/fx_renderer.h
+@@ -19,6 +19,8 @@
+ 	struct wlr_allocator *allocator);
+ 
+ bool fx_renderer_check_ext(struct wlr_renderer *renderer, const char *ext);
++bool fx_renderer_is(struct wlr_renderer *renderer);
++struct wlr_egl *fx_renderer_get_egl(struct wlr_renderer *renderer);
+ GLuint fx_renderer_get_buffer_fbo(struct wlr_renderer *renderer, struct wlr_buffer *buffer);
+ 
+ bool fx_renderer_set_liquid_shader(struct wlr_renderer *renderer, const char *source,
+--- a/render/fx_renderer/fx_renderer.c
++++ b/render/fx_renderer/fx_renderer.c
+@@ -186,6 +186,14 @@
+ 	return &pass->base;
+ }
+ 
++bool fx_renderer_is(struct wlr_renderer *wlr_renderer) {
++	return wlr_renderer_is_fx(wlr_renderer);
++}
++
++struct wlr_egl *fx_renderer_get_egl(struct wlr_renderer *wlr_renderer) {
++	return fx_get_renderer(wlr_renderer)->egl;
++}
++
+ GLuint fx_renderer_get_buffer_fbo(struct wlr_renderer *wlr_renderer,
+ 		struct wlr_buffer *wlr_buffer) {
+ 	struct fx_renderer *renderer = fx_get_renderer(wlr_renderer);

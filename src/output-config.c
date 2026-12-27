@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#define _POSIX_C_SOURCE 200809L
 #include <libxml/parser.h>
 #include <libxml/tree.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <wayland-util.h>
 #include <wlr/util/log.h>
 #include "common/mem.h"
@@ -108,15 +111,9 @@ parse_output(xmlNode *node)
 	wl_list_insert(configs.prev, &config->link);
 }
 
-void
-output_config_load(void)
+static void
+load_file(const char *path, void (*handle_output)(xmlNode *node))
 {
-	free_configs();
-	if (!rc.config_dir) {
-		return;
-	}
-	char path[4096];
-	snprintf(path, sizeof(path), "%s/output.xml", rc.config_dir);
 	xmlDoc *doc = xmlReadFile(path, NULL, XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING);
 	if (!doc) {
 		return;
@@ -126,13 +123,75 @@ output_config_load(void)
 		for (xmlNode *node = root->children; node; node = node->next) {
 			if (node->type == XML_ELEMENT_NODE
 					&& !strcmp((const char *)node->name, "output")) {
-				parse_output(node);
+				handle_output(node);
 			}
 		}
 	}
 	xmlFreeDoc(doc);
-	wlr_log(WLR_INFO, "loaded %d saved output configs from %s",
-		wl_list_length(&configs), path);
+}
+
+/* The colors of the user, over the layout this compositor started with */
+static void
+parse_session_output(xmlNode *node)
+{
+	struct wl_list *last = configs.prev;
+	parse_output(node);
+	if (configs.prev == last) {
+		return;
+	}
+	struct output_config *found = wl_container_of(configs.prev, found, link);
+	wl_list_remove(&found->link);
+
+	struct output_config *config, *match = NULL;
+	wl_list_for_each(config, &configs, link) {
+		if (!strcmp(config->name, found->name)) {
+			match = config;
+		}
+	}
+	if (!match) {
+		match = znew(*match);
+		match->name = xstrdup(found->name);
+		match->scale = 1.0;
+		wl_list_insert(configs.prev, &match->link);
+	}
+	match->hdr = found->hdr;
+	match->has_hdr = found->has_hdr;
+	match->sdr_brightness = found->sdr_brightness;
+	free(match->icc_profile);
+	match->icc_profile = found->icc_profile;
+	free(found->name);
+	free(found);
+}
+
+/*
+ * A compositor that outlives the session finds the choices of the user next to
+ * the rc.xml of the session, and forgets them once that file is gone.
+ */
+static void
+load_session_colors(void)
+{
+	const char *session = getenv("LABWC_SESSION_RC");
+	const char *slash = session ? strrchr(session, '/') : NULL;
+	if (!slash || access(session, R_OK) != 0) {
+		return;
+	}
+	char path[4096];
+	snprintf(path, sizeof(path), "%.*s/output.xml", (int)(slash - session), session);
+	load_file(path, parse_session_output);
+}
+
+void
+output_config_load(void)
+{
+	free_configs();
+	if (rc.config_dir) {
+		char path[4096];
+		snprintf(path, sizeof(path), "%s/output.xml", rc.config_dir);
+		load_file(path, parse_output);
+		wlr_log(WLR_INFO, "loaded %d saved output configs from %s",
+			wl_list_length(&configs), path);
+	}
+	load_session_colors();
 }
 
 void

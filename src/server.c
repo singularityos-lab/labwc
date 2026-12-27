@@ -182,12 +182,25 @@ handle_sighup(int signal, void *data)
 static struct wl_event_source *rc_watch_timer;
 static const char *session_rc_name;
 static const char *access_rc_name;
+static bool rc_changed;
 
 static int
 handle_rc_watch_timer(void *data)
 {
-	handle_sighup(SIGHUP, NULL);
+	if (rc_changed) {
+		rc_changed = false;
+		handle_sighup(SIGHUP, NULL);
+	} else {
+		output_config_load();
+		output_color_reconfigure();
+	}
 	return 0;
+}
+
+static bool
+watched_colors(const char *name)
+{
+	return session_rc_name && !strcmp(name, "output.xml");
 }
 
 static bool
@@ -210,6 +223,9 @@ handle_rc_watch_event(int fd, uint32_t mask, void *data)
 		for (char *p = buf; p < buf + len;) {
 			struct inotify_event *event = (struct inotify_event *)p;
 			if (event->len && watched_rc(event->name)) {
+				rc_changed = true;
+				hit = true;
+			} else if (event->len && watched_colors(event->name)) {
 				hit = true;
 			}
 			p += sizeof(*event) + event->len;

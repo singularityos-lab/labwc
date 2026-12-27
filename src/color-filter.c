@@ -21,6 +21,7 @@
 #if HAVE_GLES2
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#include <scenefx/render/fx_renderer/fx_renderer.h>
 #include <wlr/render/egl.h>
 #include <wlr/render/gles2.h>
 #endif
@@ -119,19 +120,6 @@ build_correction(float out[static 12], const float simulation[static 9])
 	}
 }
 
-bool
-color_filter_active(void)
-{
-	return active;
-}
-
-void
-color_filter_update_direct_scanout(void)
-{
-	server.scene->WLR_PRIVATE.direct_scanout = server.direct_scanout_enabled
-		&& !active && !magnifier_is_enabled();
-}
-
 static void
 damage_all_outputs(void)
 {
@@ -141,6 +129,18 @@ damage_all_outputs(void)
 			lab_wlr_scene_output_damage_whole(output->scene_output);
 			wlr_output_schedule_frame(output->wlr_output);
 		}
+	}
+}
+
+/* Runs when the filter, a color profile or the magnifier turns on or off */
+void
+color_filter_update_direct_scanout(void)
+{
+	bool colors_change = active || output_color_any_profile();
+	server.scene->WLR_PRIVATE.direct_scanout = server.direct_scanout_enabled
+		&& !colors_change && !magnifier_is_enabled();
+	if (colors_change) {
+		damage_all_outputs();
 	}
 }
 
@@ -275,46 +275,113 @@ apply_cpu(struct wlr_buffer *buffer, const struct wlr_box *box,
 }
 
 #if HAVE_GLES2
+#define TEXT_OF(value) #value
+#define TEXT(value) TEXT_OF(value)
+
 static const char vertex_source[] =
 	"attribute vec2 pos;\n"
+	"uniform vec2 scale;\n"
 	"varying vec2 uv;\n"
 	"void main() {\n"
-	"	uv = pos;\n"
+	"	uv = pos * scale;\n"
 	"	gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);\n"
 	"}\n";
 
 static const char fragment_source[] =
+	"#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+	"precision highp float;\n"
+	"#else\n"
 	"precision mediump float;\n"
+	"#endif\n"
 	"uniform sampler2D tex;\n"
 	"uniform mat3 matrix;\n"
 	"uniform vec3 offset;\n"
 	"varying vec2 uv;\n"
+	"#ifdef PROFILE\n"
+	"#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+	"uniform highp sampler2D lut_high;\n"
+	"uniform highp sampler2D lut_low;\n"
+	"#else\n"
+	"uniform mediump sampler2D lut_high;\n"
+	"uniform mediump sampler2D lut_low;\n"
+	"#endif\n"
+	"const float size = " TEXT(OUTPUT_COLOR_LUT_SIZE) ".0;\n"
+	"vec3 grid(vec2 at) {\n"
+	"	return texture2D(lut_high, at).rgb * (65280.0 / 65535.0)\n"
+	"		+ texture2D(lut_low, at).rgb * (255.0 / 65535.0);\n"
+	"}\n"
+	"vec3 profile(vec3 color) {\n"
+	"	vec3 at = color * (size - 1.0);\n"
+	"	float slice = min(floor(at.b), size - 2.0);\n"
+	"	vec2 place = vec2((slice * size + at.r + 0.5) / (size * size),\n"
+	"		(at.g + 0.5) / size);\n"
+	"	return mix(grid(place), grid(place + vec2(1.0 / size, 0.0)), at.b - slice);\n"
+	"}\n"
+	"#endif\n"
 	"void main() {\n"
-	"	vec3 color = texture2D(tex, uv).rgb;\n"
-	"	gl_FragColor = vec4(clamp(matrix * color + offset, 0.0, 1.0), 1.0);\n"
+	"	vec3 color = clamp(matrix * texture2D(tex, uv).rgb + offset, 0.0, 1.0);\n"
+	"#ifdef PROFILE\n"
+	"	color = profile(color);\n"
+	"#endif\n"
+	"	gl_FragColor = vec4(color, 1.0);\n"
 	"}\n";
 
-static struct {
-	bool failed;
-	GLuint program;
-	GLuint texture;
+struct filter_program {
+	GLuint id;
 	GLint pos;
+	GLint scale;
 	GLint tex;
 	GLint matrix;
 	GLint offset;
+	GLint lut_high;
+	GLint lut_low;
+};
+
+static struct {
+	bool failed;
+	bool software;
+	struct filter_program plain;
+	struct filter_program profile;
+	GLuint texture;
 	int width;
 	int height;
+	GLuint lut[2];
+	uint32_t lut_serial;
 } gl;
 
+static struct wlr_egl *
+renderer_egl(void)
+{
+	if (fx_renderer_is(server.renderer)) {
+		return fx_renderer_get_egl(server.renderer);
+	}
+	if (wlr_renderer_is_gles2(server.renderer)) {
+		return wlr_gles2_renderer_get_egl(server.renderer);
+	}
+	return NULL;
+}
+
 static GLuint
-compile_shader(GLenum type, const char *source)
+buffer_fbo(struct wlr_buffer *buffer)
+{
+	return fx_renderer_is(server.renderer)
+		? fx_renderer_get_buffer_fbo(server.renderer, buffer)
+		: wlr_gles2_renderer_get_buffer_fbo(server.renderer, buffer);
+}
+
+static GLuint
+compile_shader(GLenum type, const char *prefix, const char *source)
 {
 	GLuint shader = glCreateShader(type);
-	glShaderSource(shader, 1, &source, NULL);
+	const char *sources[] = { prefix, source };
+	glShaderSource(shader, 2, sources, NULL);
 	glCompileShader(shader);
 	GLint ok = GL_FALSE;
 	glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
 	if (!ok) {
+		char log[512] = "";
+		glGetShaderInfoLog(shader, sizeof(log), NULL, log);
+		wlr_log(WLR_ERROR, "color filter: %s", log);
 		glDeleteShader(shader);
 		return 0;
 	}
@@ -322,52 +389,102 @@ compile_shader(GLenum type, const char *source)
 }
 
 static bool
-gl_setup(void)
+link_program(struct filter_program *program, const char *prefix)
 {
-	if (gl.program) {
+	if (program->id) {
 		return true;
 	}
-	GLuint vs = compile_shader(GL_VERTEX_SHADER, vertex_source);
-	GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fragment_source);
+	GLuint vs = compile_shader(GL_VERTEX_SHADER, "", vertex_source);
+	GLuint fs = compile_shader(GL_FRAGMENT_SHADER, prefix, fragment_source);
 	if (!vs || !fs) {
 		glDeleteShader(vs);
 		glDeleteShader(fs);
 		return false;
 	}
-	GLuint program = glCreateProgram();
-	glAttachShader(program, vs);
-	glAttachShader(program, fs);
-	glLinkProgram(program);
+	GLuint id = glCreateProgram();
+	glAttachShader(id, vs);
+	glAttachShader(id, fs);
+	glLinkProgram(id);
 	glDeleteShader(vs);
 	glDeleteShader(fs);
 	GLint ok = GL_FALSE;
-	glGetProgramiv(program, GL_LINK_STATUS, &ok);
+	glGetProgramiv(id, GL_LINK_STATUS, &ok);
 	if (!ok) {
-		glDeleteProgram(program);
+		glDeleteProgram(id);
 		return false;
 	}
-	gl.program = program;
-	gl.pos = glGetAttribLocation(program, "pos");
-	gl.tex = glGetUniformLocation(program, "tex");
-	gl.matrix = glGetUniformLocation(program, "matrix");
-	gl.offset = glGetUniformLocation(program, "offset");
-	glGenTextures(1, &gl.texture);
+	program->id = id;
+	program->pos = glGetAttribLocation(id, "pos");
+	program->scale = glGetUniformLocation(id, "scale");
+	program->tex = glGetUniformLocation(id, "tex");
+	program->matrix = glGetUniformLocation(id, "matrix");
+	program->offset = glGetUniformLocation(id, "offset");
+	program->lut_high = glGetUniformLocation(id, "lut_high");
+	program->lut_low = glGetUniformLocation(id, "lut_low");
 	return true;
 }
 
-static bool
-apply_gl(struct wlr_buffer *buffer, const struct wlr_box *box,
-		const float m[static 12])
+static void
+texture_parameters(GLint filter)
 {
-	if (gl.failed) {
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+static bool
+gl_setup(void)
+{
+	if (gl.texture) {
+		return true;
+	}
+	if (!link_program(&gl.plain, "")
+			|| !link_program(&gl.profile, "#define PROFILE\n")) {
 		return false;
 	}
-	GLuint fbo = wlr_gles2_renderer_get_buffer_fbo(server.renderer, buffer);
+	const char *name = (const char *)glGetString(GL_RENDERER);
+	gl.software = name && (strstr(name, "llvmpipe") || strstr(name, "softpipe"));
+	glGenTextures(1, &gl.texture);
+	glGenTextures(2, gl.lut);
+	return true;
+}
+
+static void
+load_lut(const uint8_t *lut, uint32_t serial)
+{
+	const int size = OUTPUT_COLOR_LUT_SIZE;
+	GLint alignment = 4;
+	glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+	for (int half = 0; half < 2; half++) {
+		glActiveTexture(GL_TEXTURE1 + half);
+		glBindTexture(GL_TEXTURE_2D, gl.lut[half]);
+		if (gl.lut_serial == serial) {
+			continue;
+		}
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, size * size, size, 0,
+			GL_RGB, GL_UNSIGNED_BYTE, lut + half * size * size * size * 3);
+		texture_parameters(GL_LINEAR);
+	}
+	glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+	gl.lut_serial = serial;
+}
+
+static bool
+apply_gl(struct wlr_buffer *buffer, const pixman_region32_t *region,
+		const float m[static 12], const uint8_t *lut, uint32_t lut_serial,
+		bool must_finish)
+{
+	struct wlr_egl *egl = gl.failed ? NULL : renderer_egl();
+	if (!egl) {
+		return false;
+	}
+	GLuint fbo = buffer_fbo(buffer);
 	if (!fbo) {
 		return false;
 	}
 
-	struct wlr_egl *egl = wlr_gles2_renderer_get_egl(server.renderer);
 	EGLDisplay display = wlr_egl_get_display(egl);
 	EGLDisplay prev_display = eglGetCurrentDisplay();
 	EGLContext prev_context = eglGetCurrentContext();
@@ -387,21 +504,42 @@ apply_gl(struct wlr_buffer *buffer, const struct wlr_box *box,
 		goto restore;
 	}
 
+	GLboolean blend = glIsEnabled(GL_BLEND);
+	GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+	GLboolean stencil = glIsEnabled(GL_STENCIL_TEST);
+	glDisable(GL_BLEND);
+	glDisable(GL_STENCIL_TEST);
+	glDisable(GL_SCISSOR_TEST);
 	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+	if (lut) {
+		load_lut(lut, lut_serial);
+	}
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, gl.texture);
-	if (gl.width != box->width || gl.height != box->height) {
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, box->width, box->height,
+	if (gl.width < buffer->width || gl.height < buffer->height) {
+		gl.width = buffer->width > gl.width ? buffer->width : gl.width;
+		gl.height = buffer->height > gl.height ? buffer->height : gl.height;
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, gl.width, gl.height,
 			0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-		gl.width = box->width;
-		gl.height = box->height;
+		texture_parameters(GL_NEAREST);
 	}
-	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, box->x, box->y,
-		box->width, box->height);
+
+	int count = 0;
+	const pixman_box32_t *rects = pixman_region32_rectangles(region, &count);
+	pixman_box32_t extents = *pixman_region32_extents(region);
+	if (count > 32) {
+		/* One copy is cheaper than many small ones */
+		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, extents.x1, extents.y1,
+			extents.x1, extents.y1, extents.x2 - extents.x1,
+			extents.y2 - extents.y1);
+	} else {
+		for (int i = 0; i < count; i++) {
+			glCopyTexSubImage2D(GL_TEXTURE_2D, 0, rects[i].x1, rects[i].y1,
+				rects[i].x1, rects[i].y1, rects[i].x2 - rects[i].x1,
+				rects[i].y2 - rects[i].y1);
+		}
+	}
 
 	const GLfloat matrix[9] = {
 		m[0], m[4], m[8],
@@ -410,30 +548,49 @@ apply_gl(struct wlr_buffer *buffer, const struct wlr_box *box,
 	};
 	static const GLfloat quad[8] = { 0, 0, 1, 0, 0, 1, 1, 1 };
 
-	GLboolean blend = glIsEnabled(GL_BLEND);
-	GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
-	glDisable(GL_BLEND);
-	glDisable(GL_SCISSOR_TEST);
-	glViewport(box->x, box->y, box->width, box->height);
-	glUseProgram(gl.program);
-	glUniform1i(gl.tex, 0);
-	glUniformMatrix3fv(gl.matrix, 1, GL_FALSE, matrix);
-	glUniform3f(gl.offset, m[3], m[7], m[11]);
+	const struct filter_program *program = lut ? &gl.profile : &gl.plain;
+	glViewport(0, 0, buffer->width, buffer->height);
+	glUseProgram(program->id);
+	glUniform1i(program->tex, 0);
+	glUniform2f(program->scale, (float)buffer->width / gl.width,
+		(float)buffer->height / gl.height);
+	glUniformMatrix3fv(program->matrix, 1, GL_FALSE, matrix);
+	glUniform3f(program->offset, m[3], m[7], m[11]);
+	if (lut) {
+		glUniform1i(program->lut_high, 1);
+		glUniform1i(program->lut_low, 2);
+	}
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
-	glVertexAttribPointer(gl.pos, 2, GL_FLOAT, GL_FALSE, 0, quad);
-	glEnableVertexAttribArray(gl.pos);
-	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-	glDisableVertexAttribArray(gl.pos);
+	glVertexAttribPointer(program->pos, 2, GL_FLOAT, GL_FALSE, 0, quad);
+	glEnableVertexAttribArray(program->pos);
+	glEnable(GL_SCISSOR_TEST);
+	for (int i = 0; i < count; i++) {
+		glScissor(rects[i].x1, rects[i].y1, rects[i].x2 - rects[i].x1,
+			rects[i].y2 - rects[i].y1);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	}
+	glDisableVertexAttribArray(program->pos);
 	glUseProgram(0);
-	glBindTexture(GL_TEXTURE_2D, 0);
+	for (int unit = lut ? 2 : 0; unit >= 0; unit--) {
+		glActiveTexture(GL_TEXTURE0 + unit);
+		glBindTexture(GL_TEXTURE_2D, 0);
+	}
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	if (blend) {
 		glEnable(GL_BLEND);
 	}
-	if (scissor) {
-		glEnable(GL_SCISSOR_TEST);
+	if (stencil) {
+		glEnable(GL_STENCIL_TEST);
 	}
-	glFinish();
+	if (!scissor) {
+		glDisable(GL_SCISSOR_TEST);
+	}
+	/* The fence of the frame was taken before this pass */
+	if (must_finish || gl.software) {
+		glFinish();
+	} else {
+		glFlush();
+	}
 	if (glGetError() != GL_NO_ERROR) {
 		wlr_log(WLR_ERROR, "color filter: GL error, using the CPU path");
 		gl.failed = true;
@@ -449,38 +606,76 @@ restore:
 	}
 	return done;
 }
+
+bool
+color_filter_on_gpu(void)
+{
+	return !gl.failed && renderer_egl();
+}
+#else
+bool
+color_filter_on_gpu(void)
+{
+	return false;
+}
 #endif
+
+static void
+apply_region(struct wlr_buffer *buffer, const pixman_region32_t *region,
+		const float matrix[static 12], const uint8_t *lut,
+		uint32_t lut_serial, bool must_finish)
+{
+	pixman_region32_t clipped;
+	pixman_region32_init(&clipped);
+	pixman_region32_intersect_rect(&clipped, region, 0, 0,
+		buffer->width, buffer->height);
+	if (!pixman_region32_not_empty(&clipped)) {
+		goto out;
+	}
+#if HAVE_GLES2
+	if (apply_gl(buffer, &clipped, matrix, lut, lut_serial, must_finish)) {
+		goto out;
+	}
+#endif
+	int count = 0;
+	const pixman_box32_t *rects = pixman_region32_rectangles(&clipped, &count);
+	for (int i = 0; i < count; i++) {
+		apply_cpu(buffer, &(struct wlr_box){
+			.x = rects[i].x1,
+			.y = rects[i].y1,
+			.width = rects[i].x2 - rects[i].x1,
+			.height = rects[i].y2 - rects[i].y1,
+		}, matrix);
+	}
+out:
+	pixman_region32_fini(&clipped);
+}
 
 void
 color_filter_apply(struct wlr_buffer *buffer, const struct wlr_box *box,
 		const float matrix[static 12])
 {
-	struct wlr_box clipped;
-	struct wlr_box bounds = {
-		.width = buffer->width,
-		.height = buffer->height,
-	};
-	if (!wlr_box_intersection(&clipped, box, &bounds)) {
-		return;
-	}
-#if HAVE_GLES2
-	if (wlr_renderer_is_gles2(server.renderer)
-			&& apply_gl(buffer, &clipped, matrix)) {
-		return;
-	}
-#endif
-	apply_cpu(buffer, &clipped, matrix);
+	pixman_region32_t region;
+	pixman_region32_init_rect(&region, box->x, box->y, box->width, box->height);
+	apply_region(buffer, &region, matrix, NULL, 0, true);
+	pixman_region32_fini(&region);
 }
 
-void
-color_filter_draw(struct wlr_buffer *buffer)
+bool
+color_filter_draw(struct output *output, const struct wlr_output_state *state,
+		const pixman_region32_t *region)
 {
-	if (!active) {
-		return;
-	}
-	struct wlr_box box = {
-		.width = buffer->width,
-		.height = buffer->height,
+	static const float identity[12] = {
+		1, 0, 0, 0,
+		0, 1, 0, 0,
+		0, 0, 1, 0,
 	};
-	color_filter_apply(buffer, &box, active_matrix);
+	const uint8_t *lut = output_color_lut(output);
+	if (!active && !lut) {
+		return false;
+	}
+	apply_region(state->buffer, region, active ? active_matrix : identity,
+		lut, lut ? output->icc_lut_serial : 0,
+		state->committed & WLR_OUTPUT_STATE_WAIT_TIMELINE);
+	return true;
 }

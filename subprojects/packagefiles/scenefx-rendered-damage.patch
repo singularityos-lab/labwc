@@ -1,0 +1,38 @@
+--- a/include/scenefx/types/wlr_scene.h
++++ b/include/scenefx/types/wlr_scene.h
+@@ -314,6 +314,9 @@
+ 	struct {
+ 		pixman_region32_t pending_commit_damage;
+ 
++		// Part of the last built buffer that holds new pixels
++		pixman_region32_t rendered_damage;
++
+ 		uint8_t index;
+ 
+ 		/**
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -2560,6 +2560,7 @@
+ 	wlr_addon_init(&scene_output->addon, &output->addons, scene, &output_addon_impl);
+ 
+ 	wlr_damage_ring_init(&scene_output->damage_ring);
++	pixman_region32_init(&scene_output->rendered_damage);
+ 	pixman_region32_init(&scene_output->pending_commit_damage);
+ 	wl_list_init(&scene_output->damage_highlight_regions);
+ 
+@@ -2633,6 +2634,7 @@
+ 
+ 	wlr_addon_finish(&scene_output->addon);
+ 	wlr_damage_ring_finish(&scene_output->damage_ring);
++	pixman_region32_fini(&scene_output->rendered_damage);
+ 	pixman_region32_fini(&scene_output->pending_commit_damage);
+ 	wl_list_remove(&scene_output->link);
+ 	wl_list_remove(&scene_output->output_commit.link);
+@@ -3412,6 +3414,7 @@
+ 	pixman_region32_init(&render_data.damage);
+ 	wlr_damage_ring_rotate_buffer(&scene_output->damage_ring, buffer,
+ 		&render_data.damage);
++	pixman_region32_copy(&scene_output->rendered_damage, &render_data.damage);
+ 
+ 	struct fx_gles_render_pass *fx_pass = fx_get_render_pass(render_pass);
+ 	bool should_compensate_blur = false;

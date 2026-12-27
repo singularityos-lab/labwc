@@ -49,7 +49,8 @@ struct output {
 	bool hdr_supported;
 	bool hdr_active;
 	const char *hdr_unsupported_reason;
-	struct wlr_color_transform *icc_transform;
+	uint8_t *icc_lut;
+	uint32_t icc_lut_serial;
 	char *icc_path;
 	const char *icc_error;
 
@@ -101,7 +102,13 @@ void output_enable_hdr(struct output *output, struct wlr_output_state *os,
 	bool enabled, bool silent);
 void output_state_setup_hdr(struct output *output, bool silent);
 void output_color_load_profile(struct output *output);
-struct wlr_color_transform *output_color_transform(struct output *output);
+
+/* Points per side of the grid a color profile is sampled on */
+#define OUTPUT_COLOR_LUT_SIZE 33
+
+/* The grid of the profile in use, or NULL */
+const uint8_t *output_color_lut(struct output *output);
+bool output_color_any_profile(void);
 void output_color_release(struct output *output);
 void output_color_reconfigure(void);
 void output_color_write_state(void);

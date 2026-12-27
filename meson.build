@@ -76,6 +76,7 @@ input = dependency('libinput', version: '>=1.26', required: wlroots.get_variable
 pixman = dependency('pixman-1')
 math = cc.find_library('m')
 png = dependency('libpng')
+lcms2 = dependency('lcms2', required: get_option('icc'))
 svg = dependency('librsvg-2.0', version: '>=2.46', required: false)
 sfdo_basedir = dependency(
   'libsfdo-basedir',
@@ -129,6 +130,8 @@ conf_data.set10('HAVE_LIBSFDO', have_libsfdo)
 
 have_gles2 = wlroots.get_variable('have_gles2_renderer') == 'true'
 conf_data.set10('HAVE_GLES2', have_gles2)
+
+conf_data.set10('HAVE_LCMS2', lcms2.found())
 
 foreach sym : ['LIBINPUT_CONFIG_DRAG_LOCK_ENABLED_STICKY', 'LIBINPUT_CONFIG_3FG_DRAG_ENABLED_3FG']
   has_sym = input.type_name() != 'internal' \
@@ -194,6 +197,11 @@ if have_gles2
   labwc_deps += [
     dependency('egl'),
     dependency('glesv2'),
+  ]
+endif
+if lcms2.found()
+  labwc_deps += [
+    lcms2,
   ]
 endif
 if have_libsfdo
