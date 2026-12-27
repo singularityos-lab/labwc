@@ -1880,7 +1880,7 @@ rcxml_init(void)
 	rc.ssd_keep_border = true;
 	rc.corner_radius = 12;
 	rc.shadows_enabled = false;
-	rc.atmosphere.enabled = true;
+	rc.atmosphere.enabled = false;
 	rc.atmosphere.strength = 1.0;
 	rc.atmosphere.rim_width = 1.5;
 	rc.shadows_on_tiled = false;
