@@ -215,6 +215,7 @@ static void frame_handle_copy(struct wl_client *client, struct wl_resource *reso
     }
 
     struct view *view = frame->view;
+    // The buffer comes locked: every way out of this function unlocks it once.
     struct wlr_buffer *buffer = wlr_buffer_try_from_resource(buffer_resource);
     if (!buffer) {
         wlr_log(WLR_ERROR, "[PREVIEW] Copy failed: Could not get wlr_buffer from resource");
@@ -225,12 +226,10 @@ static void frame_handle_copy(struct wl_client *client, struct wl_resource *reso
     struct wlr_renderer *renderer = server.renderer;
     if (!renderer) {
         wlr_log(WLR_ERROR, "[PREVIEW] Copy failed: Renderer is NULL");
+        wlr_buffer_unlock(buffer);
         zsingularity_preview_frame_v1_send_failed(resource);
         return;
     }
-
-    // Explicitly lock the buffer to prevent it from being freed during our access
-    wlr_buffer_lock(buffer);
 
     struct wlr_surface *surface = view->surface;
     struct largest_surface_ctx best = { .surface = NULL, .area = 0, .count = 0 };
