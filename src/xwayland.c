@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "xwayland.h"
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_output_layout.h>
@@ -14,6 +15,7 @@
 #include "common/macros.h"
 #include "common/mem.h"
 #include "common/scene-helpers.h"
+#include "common/string-helpers.h"
 #include "config/rcxml.h"
 #include "config/session.h"
 #include "foreign-toplevel/foreign.h"
@@ -1122,6 +1124,26 @@ handle_xwm_ready(struct wl_listener *listener, void *data)
 	xwayland_scale_xwm_ready();
 }
 
+/*
+ * The desktop of the user is not a child of this compositor on Sinty OS, so it
+ * reads the display from the file that LABWC_DISPLAY_FILE names.
+ */
+static void
+publish_display(const char *display)
+{
+	const char *path = getenv("LABWC_DISPLAY_FILE");
+	if (string_null_or_empty(path)) {
+		return;
+	}
+	FILE *file = fopen(path, "we");
+	if (!file) {
+		wlr_log_errno(WLR_ERROR, "unable to write %s", path);
+		return;
+	}
+	fprintf(file, "DISPLAY=%s\n", display);
+	fclose(file);
+}
+
 void
 xwayland_server_init(struct wlr_compositor *compositor)
 {
@@ -1151,6 +1173,7 @@ xwayland_server_init(struct wlr_compositor *compositor)
 	} else {
 		wlr_log(WLR_DEBUG, "xwayland is running on display %s",
 			server.xwayland->display_name);
+		publish_display(server.xwayland->display_name);
 	}
 
 	struct wlr_xcursor *xcursor;
