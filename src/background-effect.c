@@ -22,6 +22,7 @@
  * (re)applied by background_effect_reconfigure().
  */
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 #include <scenefx/types/wlr_scene.h>
 #include <wlr/types/wlr_compositor.h>
@@ -396,6 +397,24 @@ region_components(pixman_region32_t *region, int *count)
 }
 
 /*
+ * Liquid glass has to let what is behind it be recognised, so it blurs less
+ * than frosted glass. A large panel holds text over whatever it covers, and
+ * keeps more of the blur than a dock or a bar.
+ */
+static void
+blur_apply_strength(struct wlr_scene_blur *blur,
+		const struct background_effect_surface_state *state)
+{
+	float strength = rc.blur.strength * state->strength_scale;
+	if (state->liquid > 0.0f && strength > 0.0f) {
+		float side = MIN(blur->width, blur->height);
+		float large = CLAMP((side - 90.0f) / 210.0f, 0.0f, 1.0f);
+		strength = 0.08f + 0.92f * powf(strength, 3.0f - 2.0f * large);
+	}
+	wlr_scene_blur_set_strength(blur, strength);
+}
+
+/*
  * A toplevel paints its own background over the material, which hides
  * the refraction and the rim of a liquid region. A second liquid node
  * right above the surface renders only the bezel band, fading inward.
@@ -419,8 +438,7 @@ blur_overlay_create(struct background_effect_surface *surface,
 	}
 	wlr_scene_node_set_position(&blur->node,
 		origin_x + rect->x1, origin_y + rect->y1);
-	wlr_scene_blur_set_strength(blur,
-		rc.blur.strength * state->strength_scale);
+	blur_apply_strength(blur, state);
 	wlr_scene_blur_set_corner_radius(blur, state->corner_radius);
 	wlr_scene_blur_set_liquid(blur, state->liquid);
 	wlr_scene_blur_set_liquid_overlay(blur, true);
@@ -443,8 +461,7 @@ blur_nodes_update(struct background_effect_surface *surface)
 	struct background_effect_surface_state *state = &surface->current;
 	struct blur_node *blur_node;
 	wl_list_for_each(blur_node, &surface->blur_nodes, link) {
-		wlr_scene_blur_set_strength(blur_node->blur,
-			rc.blur.strength * state->strength_scale);
+		blur_apply_strength(blur_node->blur, state);
 	}
 	int surface_width = surface->wlr_surface->current.width;
 	int surface_height = surface->wlr_surface->current.height;
@@ -590,8 +607,7 @@ blur_nodes_update(struct background_effect_surface *surface)
 			continue;
 		}
 		wlr_scene_node_set_position(&blur->node, x, y);
-		wlr_scene_blur_set_strength(blur,
-			rc.blur.strength * surface->current.strength_scale);
+		blur_apply_strength(blur, &surface->current);
 		if (state->liquid > 0.0f) {
 			wlr_scene_blur_set_corner_radius(blur, state->corner_radius);
 			wlr_scene_blur_set_liquid(blur, state->liquid);
@@ -930,8 +946,7 @@ background_effect_reconfigure(void)
 	wl_list_for_each(surface, &surfaces, link) {
 		struct blur_node *blur_node;
 		wl_list_for_each(blur_node, &surface->blur_nodes, link) {
-			wlr_scene_blur_set_strength(blur_node->blur,
-				rc.blur.strength * surface->current.strength_scale);
+			blur_apply_strength(blur_node->blur, &surface->current);
 		}
 	}
 
