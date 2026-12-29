@@ -8,5 +8,6 @@ struct view;
 
 void singularity_process_init(void);
 bool singularity_process_request_resume(struct view *view);
+bool singularity_process_request_close(struct view *view);
 
 #endif /* LABWC_SINGULARITY_PROCESS_H */

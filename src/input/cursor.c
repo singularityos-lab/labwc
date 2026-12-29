@@ -1251,10 +1251,13 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
 	if (server.input_mode == LAB_INPUT_STATE_PASSTHROUGH
 			&& app_pause_view_is_paused(ctx.view)
 			&& (ctx.type == LAB_NODE_RESUME_BUTTON
+				|| ctx.type == LAB_NODE_PAUSED_CLOSE_BUTTON
 				|| ctx.type == LAB_NODE_NONE)) {
 		desktop_focus_view(ctx.view, /* raise */ true);
 		if (ctx.type == LAB_NODE_RESUME_BUTTON) {
 			app_pause_request_resume(ctx.view);
+		} else if (ctx.type == LAB_NODE_PAUSED_CLOSE_BUTTON) {
+			view_close(ctx.view);
 		}
 		lab_set_add(&seat->bound_buttons, button);
 		return false;

@@ -26,6 +26,7 @@
 
 #define CGROUP_ROOT "/sys/fs/cgroup"
 #define BUTTON_SIZE 72
+#define BUTTON_GAP 24
 
 struct watch {
 	struct wl_list link;
@@ -127,7 +128,7 @@ watch_cgroup(const char *cgroup)
 }
 
 static void
-draw_button(cairo_t *cairo)
+draw_disc(cairo_t *cairo)
 {
 	double r = BUTTON_SIZE / 2.0;
 	cairo_arc(cairo, r, r, r - 1, 0, 2 * 3.14159265358979);
@@ -136,7 +137,13 @@ draw_button(cairo_t *cairo)
 	cairo_set_line_width(cairo, 1.5);
 	cairo_set_source_rgba(cairo, 1, 1, 1, 0.35);
 	cairo_stroke(cairo);
+	cairo_set_source_rgba(cairo, 1, 1, 1, 0.95);
+}
 
+static void
+draw_resume(cairo_t *cairo)
+{
+	double r = BUTTON_SIZE / 2.0;
 	double h = BUTTON_SIZE * 0.36;
 	double w = h * 0.9;
 	double x = r - w * 0.38;
@@ -146,9 +153,44 @@ draw_button(cairo_t *cairo)
 	cairo_close_path(cairo);
 	cairo_set_line_join(cairo, CAIRO_LINE_JOIN_ROUND);
 	cairo_set_line_width(cairo, 4);
-	cairo_set_source_rgba(cairo, 1, 1, 1, 0.95);
 	cairo_stroke_preserve(cairo);
 	cairo_fill(cairo);
+}
+
+static void
+draw_close(cairo_t *cairo)
+{
+	double r = BUTTON_SIZE / 2.0;
+	double d = BUTTON_SIZE * 0.14;
+	cairo_move_to(cairo, r - d, r - d);
+	cairo_line_to(cairo, r + d, r + d);
+	cairo_move_to(cairo, r + d, r - d);
+	cairo_line_to(cairo, r - d, r + d);
+	cairo_set_line_cap(cairo, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_width(cairo, 5);
+	cairo_stroke(cairo);
+}
+
+static void
+button_create(struct view *view, enum lab_node_type type,
+	void (*draw)(cairo_t *cairo), int x, int y, float scale)
+{
+	struct lab_data_buffer *button =
+		buffer_create_cairo(BUTTON_SIZE, BUTTON_SIZE, scale);
+	if (!button) {
+		return;
+	}
+	cairo_t *cairo = cairo_create(button->surface);
+	draw_disc(cairo);
+	draw(cairo);
+	cairo_destroy(cairo);
+	cairo_surface_flush(button->surface);
+	struct wlr_scene_buffer *node = lab_wlr_scene_buffer_create(
+		view->pause.tree, &button->base);
+	wlr_buffer_drop(&button->base);
+	wlr_scene_buffer_set_dest_size(node, BUTTON_SIZE, BUTTON_SIZE);
+	wlr_scene_node_set_position(&node->node, x, y);
+	node_descriptor_create(&node->node, type, view, NULL);
 }
 
 static float
@@ -196,23 +238,14 @@ overlay_create(struct view *view)
 	wlr_scene_buffer_set_dest_size(image, box.width, box.height);
 	wlr_scene_node_set_position(&image->node, box.x - tx, box.y - ty);
 
-	struct lab_data_buffer *button =
-		buffer_create_cairo(BUTTON_SIZE, BUTTON_SIZE, scale);
-	if (button) {
-		cairo_t *cairo = cairo_create(button->surface);
-		draw_button(cairo);
-		cairo_destroy(cairo);
-		cairo_surface_flush(button->surface);
-		struct wlr_scene_buffer *node = lab_wlr_scene_buffer_create(
-			view->pause.tree, &button->base);
-		wlr_buffer_drop(&button->base);
-		wlr_scene_buffer_set_dest_size(node, BUTTON_SIZE, BUTTON_SIZE);
-		wlr_scene_node_set_position(&node->node,
-			view->current.x - tx + (view->current.width - BUTTON_SIZE) / 2,
-			view->current.y - ty + (view->current.height - BUTTON_SIZE) / 2);
-		node_descriptor_create(&node->node, LAB_NODE_RESUME_BUTTON,
-			view, NULL);
-	}
+	int left = view->current.x - tx
+		+ (view->current.width - 2 * BUTTON_SIZE - BUTTON_GAP) / 2;
+	int top = view->current.y - ty
+		+ (view->current.height - BUTTON_SIZE) / 2;
+	button_create(view, LAB_NODE_RESUME_BUTTON, draw_resume,
+		left, top, scale);
+	button_create(view, LAB_NODE_PAUSED_CLOSE_BUTTON, draw_close,
+		left + BUTTON_SIZE + BUTTON_GAP, top, scale);
 	if (view->content_tree) {
 		wlr_scene_node_set_enabled(&view->content_tree->node, false);
 	}
@@ -368,6 +401,18 @@ app_pause_request_resume(struct view *view)
 	}
 	if (!singularity_process_request_resume(view)) {
 		wlr_log(WLR_INFO, "app-pause: no client to resume %s",
+			view->app_id);
+	}
+}
+
+void
+app_pause_request_close(struct view *view)
+{
+	if (!app_pause_view_is_paused(view)) {
+		return;
+	}
+	if (!singularity_process_request_close(view)) {
+		wlr_log(WLR_INFO, "app-pause: no client to close %s",
 			view->app_id);
 	}
 }

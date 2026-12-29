@@ -90,11 +90,11 @@ singularity_process_init(void)
 {
 	wl_list_init(&managers);
 	process_global = wl_global_create(server.wl_display,
-		&zsingularity_process_manager_v1_interface, 2, NULL, bind_manager);
+		&zsingularity_process_manager_v1_interface, 3, NULL, bind_manager);
 }
 
-bool
-singularity_process_request_resume(struct view *view)
+static bool
+send_request(struct view *view, bool close)
 {
 	struct wlr_foreign_toplevel_handle_v1 *handle =
 		foreign_toplevel_get_handle(view->foreign_toplevel);
@@ -104,19 +104,37 @@ singularity_process_request_resume(struct view *view)
 	bool sent = false;
 	struct wl_resource *manager;
 	wl_resource_for_each(manager, &managers) {
-		if (wl_resource_get_version(manager)
-				< ZSINGULARITY_PROCESS_MANAGER_V1_RESUME_REQUESTED_SINCE_VERSION) {
+		uint32_t version = wl_resource_get_version(manager);
+		if (version < ZSINGULARITY_PROCESS_MANAGER_V1_RESUME_REQUESTED_SINCE_VERSION) {
 			continue;
 		}
 		struct wl_client *client = wl_resource_get_client(manager);
 		struct wl_resource *toplevel;
 		wl_resource_for_each(toplevel, &handle->resources) {
-			if (wl_resource_get_client(toplevel) == client) {
+			if (wl_resource_get_client(toplevel) != client) {
+				continue;
+			}
+			if (close && version >= ZSINGULARITY_PROCESS_MANAGER_V1_CLOSE_REQUESTED_SINCE_VERSION) {
+				zsingularity_process_manager_v1_send_close_requested(
+					manager, toplevel);
+			} else {
 				zsingularity_process_manager_v1_send_resume_requested(
 					manager, toplevel);
-				sent = true;
 			}
+			sent = true;
 		}
 	}
 	return sent;
+}
+
+bool
+singularity_process_request_resume(struct view *view)
+{
+	return send_request(view, false);
+}
+
+bool
+singularity_process_request_close(struct view *view)
+{
+	return send_request(view, true);
 }

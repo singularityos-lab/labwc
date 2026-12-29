@@ -401,9 +401,10 @@ get_cursor_context(void)
 				ret.type = LAB_NODE_CLIENT;
 				return ret;
 			case LAB_NODE_RESUME_BUTTON:
+			case LAB_NODE_PAUSED_CLOSE_BUTTON:
 				ret.node = node;
 				ret.view = desc->view;
-				ret.type = LAB_NODE_RESUME_BUTTON;
+				ret.type = desc->type;
 				return ret;
 			case LAB_NODE_MENUITEM:
 				/* Always return the top scene node for menu items */

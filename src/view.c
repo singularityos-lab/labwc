@@ -11,6 +11,7 @@
 #include <wlr/types/wlr_security_context_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include "action.h"
+#include "app-pause.h"
 #include "buffer.h"
 #include "common/box.h"
 #include "common/list.h"
@@ -596,6 +597,7 @@ view_close(struct view *view)
 	assert(view);
 	if (view->impl->close) {
 		view->impl->close(view);
+		app_pause_request_close(view);
 	}
 }
 
