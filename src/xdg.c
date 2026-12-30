@@ -496,9 +496,15 @@ handle_configure_timeout(void *data)
 	center_fullscreen_if_needed(view);
 	view_moved(view);
 
-	/* Re-sync pending view with current state */
+	/*
+	 * Re-sync pending view with current state. A fullscreen, maximized or
+	 * tiled view keeps the geometry it was asked to take: the client may
+	 * still get there, and leaving that state has to send a new size.
+	 */
 	snap_constraints_update(view);
-	view->pending = view->current;
+	if (view_is_floating(view)) {
+		view->pending = view->current;
+	}
 
 	return 0; /* ignored per wl_event_loop docs */
 }
@@ -659,6 +665,19 @@ handle_set_parent(struct wl_listener *listener, void *data)
 	wl_list_for_each_safe(node, tmp, &view->capture.scene->tree.children, link) {
 		wlr_log(WLR_DEBUG, "moving capture scene node to view_root");
 		wlr_scene_node_reparent(node, &view_root->capture.scene->tree);
+	}
+
+	/*
+	 * A dialog can be on screen before its parent: the parent then opened
+	 * over it, and has to go back below.
+	 */
+	struct view *parent = xdg_toplevel_view_get_parent(view);
+	if (!view->mapped || !parent || !parent->mapped) {
+		return;
+	}
+	view_place_above(view, parent);
+	if (server.active_view == parent && view_is_modal_dialog(view)) {
+		desktop_focus_view(view, /*raise*/ true);
 	}
 }
 

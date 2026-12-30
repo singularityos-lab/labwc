@@ -612,10 +612,7 @@ view_animation_start_close(struct view *view)
 	animation->snapshot = lab_wlr_scene_buffer_create(
 		server.view_animation_tree, buffer);
 	wlr_buffer_drop(buffer);
-	struct wlr_box icon;
-	struct wlr_box to = view_icon_box(view, &icon)
-		? fit_box(animation->from, icon)
-		: scaled_box(animation->from, MOTION_ENTER_SCALE);
+	struct wlr_box to = scaled_box(animation->from, MOTION_ENTER_SCALE);
 	start_animation(animation, VIEW_ANIMATION_CLOSE, MOTION_WINDOW_CLOSE,
 		animation->from, to, 1.0f, 0.0f);
 }

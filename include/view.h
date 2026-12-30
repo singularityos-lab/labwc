@@ -638,6 +638,9 @@ void view_snap_to_region(struct view *view, struct region *region);
 void view_move_to_output(struct view *view, struct output *output);
 
 void view_move_to_front(struct view *view);
+
+/* Puts a view right above another one, when it is not above it already */
+void view_place_above(struct view *view, struct view *below);
 void view_move_to_back(struct view *view);
 
 bool view_is_modal_dialog(struct view *view);

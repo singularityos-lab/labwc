@@ -2337,6 +2337,31 @@ move_to_front(struct view *view)
 	wlr_scene_node_raise_to_top(&view->scene_tree->node);
 }
 
+void
+view_place_above(struct view *view, struct view *below)
+{
+	assert(view);
+	assert(below);
+
+	struct view *upper;
+	wl_list_for_each(upper, &server.views, link) {
+		if (upper == view) {
+			return;
+		}
+		if (upper == below) {
+			break;
+		}
+	}
+
+	wl_list_remove(&view->link);
+	wl_list_insert(below->link.prev, &view->link);
+	if (view->scene_tree->node.parent == below->scene_tree->node.parent) {
+		wlr_scene_node_place_above(&view->scene_tree->node,
+			&below->scene_tree->node);
+	}
+	cursor_update_focus();
+}
+
 static void
 move_to_back(struct view *view)
 {
