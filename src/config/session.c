@@ -14,6 +14,8 @@
 #include "common/buf.h"
 #include "common/dir.h"
 #include "common/file-helpers.h"
+#include "common/macros.h"
+#include "common/mem.h"
 #include "common/parse-bool.h"
 #include "common/spawn.h"
 #include "common/string-helpers.h"
@@ -262,8 +264,36 @@ update_activation_env(bool initialize)
 }
 
 void
+session_keyboard_environment_reset(void)
+{
+	static struct {
+		const char *name;
+		char *value;
+	} initial[] = {
+		{ "XKB_DEFAULT_LAYOUT", NULL },
+		{ "XKB_DEFAULT_VARIANT", NULL },
+		{ "XKB_DEFAULT_OPTIONS", NULL },
+	};
+	static bool stored;
+
+	for (size_t i = 0; i < ARRAY_SIZE(initial); i++) {
+		if (!stored) {
+			const char *value = getenv(initial[i].name);
+			initial[i].value = value ? xstrdup(value) : NULL;
+		} else if (initial[i].value) {
+			setenv(initial[i].name, initial[i].value, 1);
+		} else {
+			unsetenv(initial[i].name);
+		}
+	}
+	stored = true;
+}
+
+void
 session_environment_init(void)
 {
+	session_keyboard_environment_reset();
+
 	/*
 	 * Set default for XDG_CURRENT_DESKTOP so xdg-desktop-portal-wlr is happy.
 	 * May be overridden either by already having a value set or by the user

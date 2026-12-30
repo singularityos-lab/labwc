@@ -189,6 +189,7 @@ static void
 restart_in_place(const char *self_path, char *argv[])
 {
 	unsetenv("LABWC_PID");
+	session_keyboard_environment_reset();
 	restore_env("WAYLAND_DISPLAY", initial_wayland_display);
 	restore_env("DISPLAY", initial_x_display);
 	sigset_t none;

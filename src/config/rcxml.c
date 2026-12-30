@@ -1334,6 +1334,14 @@ entry(xmlNode *node, char *nodename, char *content)
 		rc.allowed_interfaces = 0;
 		return true;
 
+	} else if (!strcasecmp(nodename, "xkb.keyboard")) {
+		/* a variant belongs to its layout, not to the one named here */
+		char layout[64];
+		if (lab_xml_get_string(node, "layout", layout, sizeof(layout))) {
+			unsetenv("XKB_DEFAULT_VARIANT");
+		}
+		return true;
+
 	} else if (!lab_xml_node_is_leaf(node)) {
 		/* parse children of nested nodes other than above */
 		return true;
