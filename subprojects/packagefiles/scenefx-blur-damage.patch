@@ -1,0 +1,27 @@
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -3432,9 +3432,9 @@
+ 
+ 		// Only compensate for blur artifacts when the damage doesn't span
+ 		// the whole output
+-		const bool full_damage =
+-			original_damage.extents.x2 - original_damage.extents.x1 >= output->width
+-			&& original_damage.extents.y2 - original_damage.extents.y1 >= output->height;
++		pixman_box32_t output_box = { 0, 0, output->width, output->height };
++		const bool full_damage = pixman_region32_contains_rectangle(
++			&original_damage, &output_box) == PIXMAN_REGION_IN;
+ 
+ 		// The extra region we copy and paste onto the framebuffer after render
+ 		// for artifact removal
+@@ -3473,6 +3473,11 @@
+ 			}
+ 		}
+ 
++		// The nodes around the damage were drawn again as well. The padding
++		// gets its old pixels back and is not part of it.
++		pixman_region32_intersect_rect(&scene_output->rendered_damage,
++			&render_data.damage, 0, 0, output->width, output->height);
++
+ 		// Expand the damage to compensate for blur
+ 		if (should_compensate_blur) {
+ 			// Capture the padding pixels around the blur where artifacts will be drawn
