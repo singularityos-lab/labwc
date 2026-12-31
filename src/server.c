@@ -463,35 +463,92 @@ allow_for_sandbox(const struct wlr_security_context_v1_state *security_state,
 	return false;
 }
 
+#define DRM_CLASS_DIR "/sys/class/drm"
+
+struct drm_card {
+	char name[32];
+	bool boot;	/* chosen by the firmware */
+	bool nvidia;	/* driven by the nvidia kernel module */
+	bool outputs;	/* has at least one connector */
+	bool connected;	/* has a display on one of its connectors */
+};
+
 static bool
-drm_card_is_needed(const char *card)
+drm_attribute_starts_with(const char *entry, const char *attribute, const char *value)
 {
 	char path[PATH_MAX];
-	snprintf(path, sizeof(path), "/sys/class/drm/%s/device/boot_vga", card);
-	FILE *boot_vga = fopen(path, "r");
-	if (boot_vga) {
-		int flag = fgetc(boot_vga);
-		fclose(boot_vga);
-		if (flag == '1') {
-			return true;
-		}
+	char text[32] = {0};
+	snprintf(path, sizeof(path), DRM_CLASS_DIR "/%s/%s", entry, attribute);
+	FILE *file = fopen(path, "r");
+	if (!file) {
+		return false;
+	}
+	bool same = fgets(text, sizeof(text), file)
+		&& !strncmp(text, value, strlen(value));
+	fclose(file);
+	return same;
+}
+
+static struct drm_card
+drm_card_inspect(const char *name)
+{
+	struct drm_card card = {0};
+	snprintf(card.name, sizeof(card.name), "%s", name);
+	card.boot = drm_attribute_starts_with(name, "device/boot_vga", "1");
+
+	char path[PATH_MAX];
+	char driver[PATH_MAX] = {0};
+	snprintf(path, sizeof(path), DRM_CLASS_DIR "/%s/device/driver", name);
+	if (readlink(path, driver, sizeof(driver) - 1) > 0) {
+		const char *base = strrchr(driver, '/');
+		card.nvidia = !strcmp(base ? base + 1 : driver, "nvidia");
 	}
 
-	DIR *dir = opendir("/sys/class/drm");
+	DIR *dir = opendir(DRM_CLASS_DIR);
 	if (!dir) {
-		return true;
+		card.outputs = true;
+		return card;
 	}
-	size_t len = strlen(card);
-	bool has_connector = false;
+	size_t len = strlen(name);
 	struct dirent *entry;
 	while ((entry = readdir(dir))) {
-		if (!strncmp(entry->d_name, card, len) && entry->d_name[len] == '-') {
-			has_connector = true;
-			break;
+		if (strncmp(entry->d_name, name, len) || entry->d_name[len] != '-') {
+			continue;
+		}
+		card.outputs = true;
+		if (drm_attribute_starts_with(entry->d_name, "status", "connected")) {
+			card.connected = true;
 		}
 	}
 	closedir(dir);
-	return has_connector;
+	return card;
+}
+
+/*
+ * The first GPU draws for all of them. That is the one chosen by the
+ * firmware, unless it uses the nvidia driver and a display is plugged into
+ * another GPU: nvidia cannot draw into buffers that other GPUs can show, so
+ * that display would stay black, while nvidia can show what others draw.
+ */
+static int
+drm_primary_card(const struct drm_card *cards, int count)
+{
+	int primary = 0;
+	for (int i = 0; i < count; i++) {
+		if (cards[i].boot) {
+			primary = i;
+			break;
+		}
+	}
+	if (count == 0 || !cards[primary].nvidia) {
+		return primary;
+	}
+	for (int i = 0; i < count; i++) {
+		if (!cards[i].nvidia && cards[i].connected) {
+			return i;
+		}
+	}
+	return primary;
 }
 
 /*
@@ -501,37 +558,49 @@ drm_card_is_needed(const char *card)
  * them through render offload.
  */
 static void
-skip_render_only_gpus(void)
+choose_gpus(void)
 {
 	if (getenv("WLR_DRM_DEVICES")) {
 		return;
 	}
-	DIR *dir = opendir("/sys/class/drm");
+	DIR *dir = opendir(DRM_CLASS_DIR);
 	if (!dir) {
 		return;
 	}
-	struct buf devices = BUF_INIT;
+	struct drm_card cards[8];
+	int count = 0;
 	int skipped = 0;
 	struct dirent *entry;
-	while ((entry = readdir(dir))) {
+	while (count < (int)ARRAY_SIZE(cards) && (entry = readdir(dir))) {
 		if (strncmp(entry->d_name, "card", 4) || strchr(entry->d_name, '-')) {
 			continue;
 		}
-		if (!drm_card_is_needed(entry->d_name)) {
+		struct drm_card card = drm_card_inspect(entry->d_name);
+		if (!card.boot && !card.outputs) {
 			wlr_log(WLR_INFO, "leaving render-only GPU %s to applications",
-				entry->d_name);
+				card.name);
 			skipped++;
 			continue;
 		}
-		if (devices.len) {
-			buf_add_char(&devices, ':');
-		}
-		buf_add_fmt(&devices, "/dev/dri/%s", entry->d_name);
+		cards[count++] = card;
 	}
 	closedir(dir);
-	if (skipped && devices.len) {
-		setenv("WLR_DRM_DEVICES", devices.data, true);
+
+	int primary = drm_primary_card(cards, count);
+	if (!count || (!skipped && (count == 1 || cards[primary].boot))) {
+		return;
 	}
+	if (!cards[primary].boot) {
+		wlr_log(WLR_INFO, "drawing on GPU %s", cards[primary].name);
+	}
+	struct buf devices = BUF_INIT;
+	buf_add_fmt(&devices, "/dev/dri/%s", cards[primary].name);
+	for (int i = 0; i < count; i++) {
+		if (i != primary) {
+			buf_add_fmt(&devices, ":/dev/dri/%s", cards[i].name);
+		}
+	}
+	setenv("WLR_DRM_DEVICES", devices.data, true);
 	buf_reset(&devices);
 }
 
@@ -838,7 +907,7 @@ server_init(void)
 	 * backend based on the current environment, such as opening an x11
 	 * window if an x11 server is running.
 	 */
-	skip_render_only_gpus();
+	choose_gpus();
 	server.backend = wlr_backend_autocreate(
 		server.wl_event_loop, &server.session);
 	if (!server.backend) {
