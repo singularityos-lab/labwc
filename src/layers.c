@@ -244,6 +244,7 @@ layer_try_set_focus(struct seat *seat, struct wlr_layer_surface_v1 *layer_surfac
 }
 
 static bool is_above_toplevels(struct wlr_layer_surface_v1 *layer_surface);
+static void layer_surface_stack_on_top(struct lab_layer_surface *surface);
 
 static bool
 is_on_demand(struct wlr_layer_surface_v1 *layer_surface)
@@ -273,6 +274,7 @@ handle_surface_commit(struct wl_listener *listener, void *data)
 	if (committed & WLR_LAYER_SURFACE_V1_STATE_LAYER) {
 		wlr_scene_node_reparent(&layer->scene_layer_surface->tree->node,
 			output->layer_tree[layer_surface->current.layer]);
+		layer_surface_stack_on_top(layer);
 	}
 	/* Process keyboard-interactivity change */
 	if (committed & WLR_LAYER_SURFACE_V1_STATE_KEYBOARD_INTERACTIVITY) {
@@ -459,6 +461,47 @@ surface_is_focused(struct seat *seat, struct wlr_surface *surface)
 }
 
 static void
+layer_surface_stack_on_top(struct lab_layer_surface *surface)
+{
+	static uint64_t last;
+	surface->stacking = ++last;
+}
+
+/*
+ * Panels and docks of the same layer cover each other in the order they were
+ * created, and their popups with them. A surface is above its neighbours while
+ * a popup of its own is open, then it goes back to its place.
+ */
+static void
+layer_surface_popup_opened(struct lab_layer_surface *surface)
+{
+	if (++surface->popups == 1) {
+		wlr_scene_node_raise_to_top(
+			&surface->scene_layer_surface->tree->node);
+	}
+}
+
+static void
+layer_surface_popup_closed(struct lab_layer_surface *surface)
+{
+	if (--surface->popups > 0 || !surface->scene_layer_surface) {
+		return;
+	}
+	struct wlr_scene_node *node = &surface->scene_layer_surface->tree->node;
+	struct wlr_scene_node *sibling;
+	wl_list_for_each(sibling, &node->parent->children, link) {
+		if (sibling == node) {
+			continue;
+		}
+		struct lab_layer_surface *other = node_layer_surface_from_node(sibling);
+		if (!other->popups && other->stacking > surface->stacking) {
+			wlr_scene_node_place_below(node, sibling);
+			return;
+		}
+	}
+}
+
+static void
 handle_popup_destroy(struct wl_listener *listener, void *data)
 {
 	struct lab_layer_popup *popup =
@@ -468,6 +511,10 @@ handle_popup_destroy(struct wl_listener *listener, void *data)
 	struct wlr_xdg_popup *_popup, *tmp;
 	wl_list_for_each_safe(_popup, tmp, &popup->wlr_popup->base->popups, link) {
 		wlr_xdg_popup_destroy(_popup);
+	}
+
+	if (popup->surface) {
+		layer_surface_popup_closed(popup->surface);
 	}
 
 	wl_list_remove(&popup->destroy.link);
@@ -687,6 +734,8 @@ handle_new_popup(struct wl_listener *listener, void *data)
 	struct lab_layer_popup *popup =
 		create_popup(wlr_popup, surface->tree);
 	popup->output_toplevel_sx_box = output_toplevel_sx_box;
+	popup->surface = toplevel;
+	layer_surface_popup_opened(toplevel);
 
 	if (surface->layer_surface->current.layer
 			<= ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM) {
@@ -737,6 +786,7 @@ handle_new_layer_surface(struct wl_listener *listener, void *data)
 
 	node_descriptor_create(&surface->scene_layer_surface->tree->node,
 		LAB_NODE_LAYER_SURFACE, /*view*/ NULL, surface);
+	layer_surface_stack_on_top(surface);
 
 	surface->scene_layer_surface->layer_surface = layer_surface;
 

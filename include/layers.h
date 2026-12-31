@@ -16,6 +16,10 @@ struct lab_layer_surface {
 	bool mapped;
 	/* true only inside handle_unmap() */
 	bool being_unmapped;
+	/* place among the surfaces of the same layer, higher is above */
+	uint64_t stacking;
+	/* popups open on the surface itself */
+	int popups;
 
 	struct wl_listener map;
 	struct wl_listener unmap;
@@ -28,6 +32,8 @@ struct lab_layer_surface {
 struct lab_layer_popup {
 	struct wlr_xdg_popup *wlr_popup;
 	struct wlr_scene_tree *scene_tree;
+	/* NULL for a popup opened by another popup */
+	struct lab_layer_surface *surface;
 	bool parent_was_focused;
 
 	/* To simplify moving popup nodes from the bottom to the top layer */
